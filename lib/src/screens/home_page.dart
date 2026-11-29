@@ -20,7 +20,9 @@ import '../services/rss_inbox_store.dart';
 import '../widgets/rss_inbox_entry_point.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.repository});
+
+  final HomeRepository? repository;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -35,7 +37,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _viewModel = HomeViewModel();
+    _viewModel = HomeViewModel(repository: widget.repository);
     _viewModel.load();
   }
 
@@ -110,29 +112,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildContent(HomeViewState state) {
     final HomeContentSnapshot? snapshot = state.snapshot;
-    if (state.isLoading && snapshot == null) {
-      return SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1180),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SkeletonBlock(width: 180, height: 32),
-                SizedBox(height: 16),
-                AnimeGridSkeleton(),
-                SizedBox(height: 32),
-                SkeletonBlock(width: 160, height: 32),
-                SizedBox(height: 16),
-                AnimeGridSkeleton(),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
     if (state.errorMessage != null && snapshot == null) {
       return Center(
         child: Column(
@@ -153,74 +132,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       );
     }
-    if (snapshot == null) {
-      return const SizedBox.shrink();
-    }
-
-    return RefreshIndicator(
-      onRefresh: () => _viewModel.load(forceRefresh: true),
-      child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1180),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SectionHeader(
-                  icon: Icons.calendar_month_rounded,
-                  title: state.showTodayOnly
-                      ? '${snapshot.todayString} · 今日排期'
-                      : '本周整体排期',
-                  trailing: TextButton.icon(
-                    onPressed: _viewModel.toggleScheduleMode,
-                    icon: Icon(
-                      state.showTodayOnly
-                          ? Icons.calendar_view_week_rounded
-                          : Icons.today_rounded,
-                      size: 18,
-                    ),
-                    label: Text(state.showTodayOnly ? '查看全周' : '查看今日'),
+    final content = SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1180),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SectionHeader(
+                icon: Icons.calendar_month_rounded,
+                title: state.showTodayOnly
+                    ? (snapshot == null
+                          ? '今日排期'
+                          : '${snapshot.todayString} · 今日排期')
+                    : '本周整体排期',
+                trailing: TextButton.icon(
+                  onPressed: snapshot == null
+                      ? null
+                      : _viewModel.toggleScheduleMode,
+                  icon: Icon(
+                    state.showTodayOnly
+                        ? Icons.calendar_view_week_rounded
+                        : Icons.today_rounded,
+                    size: 18,
                   ),
+                  label: Text(state.showTodayOnly ? '查看全周' : '查看今日'),
                 ),
-                const SizedBox(height: 16),
-                state.showTodayOnly
-                    ? AnimeGrid(animeList: snapshot.todayAnime)
-                    : _buildWeekSchedule(snapshot),
-                const SizedBox(height: 32),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.trending_up_rounded),
-                    title: const Text(
-                      '发现动漫',
-                      style: TextStyle(
-                        fontFamily: 'DiscoveryTitle',
-                        package: 'animemaster',
-                        fontSize: 24,
-                      ),
-                    ),
-                    subtitle: const Text('年度高分 · 近期热播 · 当季新番'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => DandanplayDiscoveryPage(
-                          initialCategory: 'rating',
-                          yearTop: snapshot.topAnime,
-                        ),
-                      ),
+              ),
+              const SizedBox(height: 16),
+              if (snapshot == null)
+                const AnimeGridSkeleton()
+              else if (state.showTodayOnly)
+                AnimeGrid(animeList: snapshot.todayAnime)
+              else
+                _buildWeekSchedule(snapshot),
+              const SizedBox(height: 32),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.trending_up_rounded),
+                  title: const Text(
+                    '发现动漫',
+                    style: TextStyle(
+                      fontFamily: 'DiscoveryTitle',
+                      package: 'animemaster',
+                      fontSize: 24,
                     ),
                   ),
+                  subtitle: const Text('年度高分 · 近期热播 · 当季新番'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => DandanplayDiscoveryPage(
+                        initialCategory: 'rating',
+                        yearTop: snapshot?.topAnime,
+                      ),
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 12),
-                const RssInboxEntryPoint(),
-                const SizedBox(height: 40),
-              ],
-            ),
+              ),
+              const SizedBox(height: 12),
+              const RssInboxEntryPoint(),
+              const SizedBox(height: 40),
+            ],
           ),
         ),
       ),
+    );
+    return RefreshIndicator(
+      notificationPredicate: (notification) =>
+          snapshot != null && defaultScrollNotificationPredicate(notification),
+      onRefresh: () => _viewModel.load(forceRefresh: true),
+      child: content,
     );
   }
 

@@ -5,6 +5,8 @@ import '../providers/settings_provider.dart';
 import '../api/bangumi_api.dart';
 import '../models/anime.dart';
 import '../widgets/anime_card.dart';
+import '../widgets/app_select_menu.dart';
+import '../widgets/poster_grid.dart';
 import 'detail_page.dart';
 import '../widgets/rss_inbox_entry_point.dart';
 
@@ -28,13 +30,7 @@ class _CollectionPageState extends State<CollectionPage> {
   bool _loadingMore = false;
   final Set<int> _updatingIds = <int>{};
 
-  final Map<int, String> typeMap = {
-    1: '想看 (Wish)',
-    2: '看过 (Collect)',
-    3: '在看 (Do)',
-    4: '搁置 (On_hold)',
-    5: '抛弃 (Dropped)',
-  };
+  static const typeMap = {1: '想看', 2: '看过', 3: '在看', 4: '搁置', 5: '抛弃'};
 
   @override
   void initState() {
@@ -258,22 +254,17 @@ class _CollectionPageState extends State<CollectionPage> {
                       _loadCollection();
                     },
                   ),
-                  DropdownButton<int>(
-                    value: currentType,
-                    items: typeMap.entries
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value.split(' ').first),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) {
+                  IntrinsicWidth(
+                    child: AppSelectMenu<int>(
+                      label: '收藏状态',
+                      value: currentType,
+                      options: typeMap,
+                      onChanged: (v) {
+                        if (v == currentType) return;
                         setState(() => currentType = v);
                         _loadCollection();
-                      }
-                    },
+                      },
+                    ),
                   ),
                   IconButton(
                     tooltip: '刷新',
@@ -306,64 +297,74 @@ class _CollectionPageState extends State<CollectionPage> {
               sliver: SliverLayoutBuilder(
                 builder: (context, constraints) {
                   final scale = MediaQuery.textScalerOf(context);
-                  final minWidth = 108 * (scale.scale(16) / 16).clamp(1.0, 2.0);
-                  final count =
-                      ((constraints.crossAxisExtent + 12) / (minWidth + 12))
-                          .floor()
-                          .clamp(1, 8);
-                  final width =
-                      (constraints.crossAxisExtent - (count - 1) * 12) / count;
+                  final book = currentSubjectType == 1;
+                  final showAction = book || currentType == 3;
+                  final buttonHeight = (scale.scale(14) * 1.5 + 12).clamp(
+                    48.0,
+                    double.infinity,
+                  );
                   return SliverGrid.builder(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: count,
-                      mainAxisExtent:
-                          width * 1.5 +
-                          scale.scale(16) * 2.8 +
-                          scale.scale(14) * 3.4 +
-                          82,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 16,
+                    gridDelegate: posterGridDelegate(
+                      constraints.crossAxisExtent,
+                      scale,
+                      footerExtent:
+                          scale.scale(14) * 1.45 +
+                          (showAction ? buttonHeight + 8 : 0),
                     ),
                     itemCount: collectionList.length,
                     itemBuilder: (context, i) {
                       final anime = collectionList[i];
-                      final book = currentSubjectType == 1;
                       return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          AnimeCard(
-                            anime: anime,
-                            onTap: () async {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => DetailPage(
-                                    animeId: anime.id,
-                                    initialName: anime.displayName,
-                                    subjectType: currentSubjectType,
+                          Expanded(
+                            child: AnimeCard(
+                              anime: anime,
+                              onTap: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => DetailPage(
+                                      animeId: anime.id,
+                                      initialName: anime.displayName,
+                                      subjectType: currentSubjectType,
+                                    ),
                                   ),
-                                ),
-                              );
-                              if (mounted) await _loadCollection();
-                            },
+                                );
+                                if (mounted) await _loadCollection();
+                              },
+                            ),
                           ),
                           Text(
                             '${anime.epStatus} / ${anime.eps > 0 ? anime.eps : '?'} ${book ? '话' : '集'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colors.onSurfaceVariant,
                             ),
                           ),
-                          if (book || currentType == 3)
-                            TextButton(
-                              onPressed: book
-                                  ? () => _showUpdateBottomSheet(context, anime)
-                                  : _updatingIds.contains(anime.id) ||
-                                        (anime.eps > 0 &&
-                                            anime.epStatus >= anime.eps)
-                                  ? null
-                                  : () => _directAddEp(anime.id),
-                              child: Text(book ? '快捷更新' : '看完+1'),
+                          if (showAction) ...[
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              height: buttonHeight,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                                onPressed: book
+                                    ? () =>
+                                          _showUpdateBottomSheet(context, anime)
+                                    : _updatingIds.contains(anime.id) ||
+                                          (anime.eps > 0 &&
+                                              anime.epStatus >= anime.eps)
+                                    ? null
+                                    : () => _directAddEp(anime.id),
+                                child: Text(book ? '快捷更新' : '看完+1'),
+                              ),
                             ),
+                          ],
                         ],
                       );
                     },

@@ -1,3 +1,4 @@
+import '../widgets/app_select_menu.dart';
 import '../widgets/app_feedback.dart';
 import 'dart:async';
 
@@ -456,18 +457,18 @@ class _MagnetConfigPageState extends State<MagnetConfigPage> {
               '以下来源暂不可用：${_failedSources.join('、')}。可重新搜索。',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Text('排序：'),
-              DropdownButton<String>(
-                value: _sortOrder,
-                items: ['推荐', '最新', '来源']
-                    .map(
-                      (value) =>
-                          DropdownMenuItem(value: value, child: Text(value)),
-                    )
-                    .toList(),
-                onChanged: (value) => setState(() => _sortOrder = value!),
+              IntrinsicWidth(
+                child: AppSelectMenu<String>(
+                  label: '排序',
+                  value: _sortOrder,
+                  options: const {'推荐': '推荐', '最新': '最新', '来源': '来源'},
+                  onChanged: (value) => setState(() => _sortOrder = value),
+                ),
               ),
               if (isSearching)
                 TextButton(

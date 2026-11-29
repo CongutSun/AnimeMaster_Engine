@@ -1,3 +1,4 @@
+import '../widgets/app_select_menu.dart';
 import '../widgets/app_feedback.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -292,6 +293,7 @@ class _RssInboxPageState extends State<RssInboxPage> {
                   child: Row(
                     children: [
                       PopupMenuButton<String>(
+                        clipBehavior: Clip.antiAlias,
                         tooltip: '筛选',
                         icon: const Icon(Icons.filter_list_rounded),
                         initialValue: _filter,
@@ -629,22 +631,15 @@ class _RssRuleDialogState extends State<_RssRuleDialog> {
             value: enabled,
             onChanged: (v) => setState(() => enabled = v),
           ),
-          DropdownButtonFormField<String>(
-            isExpanded: true,
-            initialValue: source,
-            decoration: const InputDecoration(labelText: '来源'),
-            items: [
-              const DropdownMenuItem(value: '', child: Text('所有订阅源')),
+          AppSelectMenu<String>(
+            label: '来源',
+            value: source,
+            options: {
+              '': '所有订阅源',
               for (final item in widget.sources)
-                DropdownMenuItem(
-                  value: rssSourceId(item),
-                  child: Text(
-                    item['name'] ?? '',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-            onChanged: (v) => source = v!,
+                rssSourceId(item): item['name'] ?? '',
+            },
+            onChanged: (value) => setState(() => source = value),
           ),
           for (final field in const {
             'aliases': '其他番名（每行一个）',

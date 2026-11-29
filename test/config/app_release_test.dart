@@ -5,6 +5,24 @@ import 'package:animemaster/src/config/app_release.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('all releases since 2.5.1 keep their published notes in the app', () {
+    final chapters = File(
+      'CHANGELOG.md',
+    ).readAsStringSync().replaceAll('\r\n', '\n').split('## ');
+    final expected = <String, List<String>>{};
+    for (final chapter in chapters.skip(1)) {
+      final lines = chapter.split('\n');
+      expected[lines.first] = [
+        for (final line in lines.skip(1))
+          if (line.startsWith('* ') && !line.startsWith('* Android 版本'))
+            line.substring(2),
+      ];
+      if (lines.first == '2.5.1') break;
+    }
+    expect(AppRelease.history.keys.toList(), expected.keys.toList());
+    expect(AppRelease.history, expected);
+  });
+
   test('application, engine and update feed use the same release identity', () {
     const String version = AppRelease.version;
     expect(

@@ -1,6 +1,8 @@
 import 'package:animemaster/src/models/anime.dart';
 import 'package:animemaster/src/theme/app_theme.dart';
 import 'package:animemaster/src/widgets/anime_grid.dart';
+import 'package:animemaster/src/widgets/skeleton.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:animemaster/src/providers/settings_provider.dart';
 import 'package:animemaster/src/screens/settings_page.dart';
 import 'package:flutter/services.dart';
@@ -98,9 +100,54 @@ void main() {
       }
     }
   });
-  for (final width in [320.0, 360.0, 412.0]) {
+  for (final dark in [false, true]) {
+    testWidgets('资源展示偏好在两倍字号下可切换并保存 dark=$dark', (tester) async {
+      tester.view.physicalSize = const Size(320, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final settings = SettingsProvider();
+      await settings.initialize();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsProvider>.value(
+          value: settings,
+          child: MaterialApp(
+            theme: dark
+                ? AppTheme.dark(palette: AppPalette.plum)
+                : AppTheme.light(palette: AppPalette.sea),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!,
+            ),
+            home: const SettingsPage(section: SettingsSection.feeds),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final website = find.widgetWithText(ChoiceChip, '网站资源');
+      final bilibili = find.widgetWithText(ChoiceChip, 'B站视频');
+      expect(tester.widget<ChoiceChip>(bilibili).selected, isTrue);
+      await tester.tap(website);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(website).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(bilibili).selected, isFalse);
+      final reopened = SettingsProvider();
+      await reopened.initialize();
+      expect(reopened.websiteFirst, isTrue);
+      await tester.tap(bilibili);
+      await tester.pumpAndSettle();
+      expect(settings.websiteFirst, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final width in [320.0, 360.0, 412.0, 800.0]) {
     for (final scale in [1.0, 1.3, 2.0]) {
-      testWidgets('长片名海报适应宽度 $width 和字号 $scale', (tester) async {
+      testWidgets('加载占位与长片名海报适应宽度 $width 和字号 $scale', (tester) async {
         tester.view.physicalSize = Size(width, 800);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
@@ -110,29 +157,42 @@ void main() {
           name: '夏への扉 The Door into Summer',
           nameCn: '通往夏天的门与另一个世界的很长的名字',
         );
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: AppTheme.light(),
-            home: MediaQuery(
-              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-              child: Scaffold(
-                body: SingleChildScrollView(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: AnimeGrid(animeList: [anime, anime, anime]),
-                  ),
+        Widget page(Widget grid) => MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Scaffold(
+              body: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: grid,
                 ),
               ),
             ),
           ),
         );
+        await tester.pumpWidget(page(const AnimeGridSkeleton()));
+        final cover = tester.getRect(find.byType(AspectRatio).first);
+        final loading =
+            tester.widget<GridView>(find.byType(GridView)).gridDelegate
+                as SliverGridDelegateWithFixedCrossAxisCount;
+        await tester.pumpWidget(
+          page(AnimeGrid(animeList: [anime, anime, anime])),
+        );
         await tester.pump();
+        expect(tester.getRect(find.byType(AspectRatio).first), cover);
         final grid = tester.widget<GridView>(find.byType(GridView));
         final columns =
             (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
                 .crossAxisCount;
         if (width == 320 && scale == 1) expect(columns, 2);
-        if (scale == 2) expect(columns, 1);
+        if (scale == 2 && width < 500) expect(columns, 1);
+        if (width == 800 && scale == 1) expect(columns, 6);
+        final loaded =
+            grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(loading.crossAxisCount, columns);
+        expect(loading.mainAxisExtent, loaded.mainAxisExtent);
+        expect(loading.crossAxisSpacing, loaded.crossAxisSpacing);
         expect(tester.takeException(), isNull);
       });
     }

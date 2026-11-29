@@ -40,6 +40,7 @@ class DownloadCenterPage extends StatelessWidget {
             title: const Text('下载中心'),
             actions: <Widget>[
               PopupMenuButton<bool>(
+                clipBehavior: Clip.antiAlias,
                 tooltip: '做种设置',
                 icon: const Icon(Icons.upload_outlined),
                 onSelected: (enabled) async {
@@ -216,6 +217,7 @@ class DownloadCenterPage extends StatelessWidget {
                   ),
                 const SizedBox(width: 8),
                 PopupMenuButton<String>(
+                  clipBehavior: Clip.antiAlias,
                   tooltip: '更多',
                   onSelected: (action) {
                     if (action == 'alternate') {

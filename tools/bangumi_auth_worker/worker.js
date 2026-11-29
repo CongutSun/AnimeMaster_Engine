@@ -14,7 +14,7 @@ export { BangumiMobileAuth } from './mobile_auth.mjs';
 class RequestValidationError extends Error {}
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 60;
 const BANGUMI_API_USER_AGENT =
-  'CongutSun/AnimeMaster_Engine/2.5.2 (Cloudflare Workers; https://auth.congutsun.com)';
+  'CongutSun/AnimeMaster_Engine/2.5.3 (Cloudflare Workers; https://auth.congutsun.com)';
 const RESOURCE_PROXY_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const RESOURCE_PROXY_ALLOWED_HOSTS = new Set([
@@ -48,29 +48,29 @@ const BANGUMI_PROXY_REQUEST_HEADERS = [
   'accept-language',
 ];
 const APP_UPDATE_MANIFEST = {
-  "version": "2.5.2",
-  "build": 4056,
-  "apkUrl": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.2/app-release.apk",
+  "version": "2.5.3",
+  "build": 4057,
+  "apkUrl": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.3/app-release.apk",
   "notes": [
-    "修复离线缓存串集，已有缓存可自动重新识别，也可在下载中心手动校正集数，无需重新下载。",
-    "网站合集按文件识别集数，搜索指定集时可找到包含该集的合集，播放时优先选中唯一匹配的文件。",
-    "资源搜索支持设置网站资源或 B站视频优先，新增可选 Nyaa 来源和可独立更新的签名来源目录。",
-    "同一种子的多个来源合并展示，下载时可切换备用入口。来源暂不可用时可查看最近搜索结果。",
-    "连续加入缓存时合并提示并自动收起，修复弹幕匹配重复提醒、RSS 下载确认框重叠及缓冲结束时误关页面的问题。"
+    "首页排期的加载占位与实际海报按相同的屏宽和字号排布，加载时也可进入发现动漫和订阅更新。",
+    "番剧与书籍搜索按结果列表显示加载占位，封面位置和行边距保持一致。",
+    "收藏卡片的观看进度和「看完+1」按钮按行对齐，按钮使用主题色并扩大点击区域。书籍的「快捷更新」同步优化。",
+    "资源搜索偏好可直接点选 B站视频或网站资源。收藏筛选、评分、资源排序、榜单周期和 RSS 来源选择统一使用随主题配色的圆角菜单。",
+    "补回关于页中 v2.5.1 的完整更新日志，并保留 v2.5.2 的记录。"
   ],
-  "publishedAt": "2026-11-28T12:18:10+08:00",
+  "publishedAt": "2026-11-29T23:47:45+08:00",
   "forceUpdate": false,
   "apkUrls": {
-    "android-arm64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.2/app-arm64-v8a-release.apk",
-    "android-arm": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.2/app-armeabi-v7a-release.apk",
-    "android-x64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.2/app-x86_64-release.apk",
-    "universal": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.2/app-release.apk"
+    "android-arm64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.3/app-arm64-v8a-release.apk",
+    "android-arm": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.3/app-armeabi-v7a-release.apk",
+    "android-x64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.3/app-x86_64-release.apk",
+    "universal": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.3/app-release.apk"
   },
   "sha256": {
-    "android-arm64": "a2ce1547ea6da650f730e3bad7901d19b866213c20ae5a1963344d93c22182e6",
-    "android-arm": "3c7a08c950b6c31539fa17c6f7f77dd0f1c446dfa7065ea7d62239324cde4863",
-    "android-x64": "ded93ca16a87211fc5c5c4a07671d780b0dd3ee60418ab1ba68b3991301ad3da",
-    "universal": "7f32091d7182bb6befae6f3511eeec3fa58663d9976050d57c48a1b79a78c3fe"
+    "android-arm64": "7a120b6814d52a624d0da0aad13d103e85806cbf731b3551e31f879198740908",
+    "android-arm": "09da90eac7636a763e4f833a6fcf5beabf2240e40c649ff368513add9afd5a7c",
+    "android-x64": "ceda65df504d2b298078bb9f593d531d47f244f57b3fb71ae5dba1373ede9b8d",
+    "universal": "fb76171a2f54a2787f6e052850213d76c145f95bf1d00b723c3de32d1f515422"
   }
 };
 const APK_DOWNLOAD_URLS = APP_UPDATE_MANIFEST.apkUrls;

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 
+import 'poster_grid.dart';
+
 class SkeletonBlock extends StatelessWidget {
   final double? width;
   final double height;
@@ -35,53 +37,25 @@ class SkeletonBlock extends StatelessWidget {
 }
 
 class AnimeGridSkeleton extends StatelessWidget {
-  final int itemCount;
+  final int? itemCount;
 
-  const AnimeGridSkeleton({super.key, this.itemCount = 6});
+  const AnimeGridSkeleton({super.key, this.itemCount});
 
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double width = constraints.maxWidth;
-        final int crossAxisCount = width >= 1180
-            ? 8
-            : width >= 980
-            ? 7
-            : width >= 760
-            ? 5
-            : width >= 480
-            ? 4
-            : 3;
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: itemCount,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 20,
-            childAspectRatio: 0.55,
-          ),
-          itemBuilder: (BuildContext context, int index) {
-            return const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: SkeletonBlock(
-                    height: double.infinity,
-                    borderRadius: BorderRadius.all(Radius.circular(14)),
-                  ),
-                ),
-                SizedBox(height: 10),
-                SkeletonBlock(width: double.infinity, height: 12),
-                SizedBox(height: 6),
-                SkeletonBlock(width: 80, height: 10),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => PosterGrid(
+    itemCount: itemCount,
+    itemBuilder: (context, index) => const Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AspectRatio(
+          aspectRatio: posterAspectRatio,
+          child: SkeletonBlock(width: double.infinity, height: double.infinity),
+        ),
+        SizedBox(height: 8),
+        SkeletonBlock(width: double.infinity, height: 12),
+        SizedBox(height: 6),
+        SkeletonBlock(width: 80, height: 10),
+      ],
+    ),
+  );
 }

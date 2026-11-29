@@ -472,17 +472,38 @@ class _SettingsPageState extends State<SettingsPage> {
         break;
       case SettingsSection.feeds:
         rows.addAll([
-          ListTile(
-            title: const Text('搜索资源时优先展示'),
-            trailing: DropdownButton<bool>(
-              value: provider.websiteFirst,
-              items: const [
-                DropdownMenuItem(value: false, child: Text('B站视频')),
-                DropdownMenuItem(value: true, child: Text('网站资源')),
-              ],
-              onChanged: (v) {
-                if (v != null) provider.setWebsiteFirst(v);
-              },
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '搜索资源时优先展示',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final option in const {
+                        false: 'B站视频',
+                        true: '网站资源',
+                      }.entries)
+                        ChoiceChip(
+                          label: Text(option.value),
+                          selected: provider.websiteFirst == option.key,
+                          onSelected: (selected) {
+                            if (selected) {
+                              _write(provider.setWebsiteFirst(option.key));
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           _buildRssCard(provider),

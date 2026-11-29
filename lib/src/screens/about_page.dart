@@ -151,10 +151,7 @@ class _AboutPageState extends State<AboutPage> {
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   SizedBox(height: 12),
-                  _LogEntry(
-                    version: AppRelease.version,
-                    items: AppRelease.notes,
-                  ),
+                  _RecentReleaseHistory(),
                   SizedBox(height: 14),
                   _LogEntry(
                     version: '2.4.9',
@@ -612,6 +609,20 @@ class _InfoRow extends StatelessWidget {
       ),
     );
   }
+}
+
+class _RecentReleaseHistory extends StatelessWidget {
+  const _RecentReleaseHistory();
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: 14,
+    children: [
+      for (final entry in AppRelease.history.entries)
+        _LogEntry(version: entry.key, items: entry.value),
+    ],
+  );
 }
 
 class _LogEntry extends StatelessWidget {

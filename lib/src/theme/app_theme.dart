@@ -279,12 +279,14 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       ),
       dialogTheme: DialogThemeData(
+        clipBehavior: Clip.antiAlias,
         elevation: 0,
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
       bottomSheetTheme: BottomSheetThemeData(
+        clipBehavior: Clip.antiAlias,
         elevation: 0,
         modalElevation: 0,
         backgroundColor: surface,
@@ -296,7 +298,13 @@ class AppTheme {
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        color: scheme.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 4,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: scheme.outlineVariant),
+        ),
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(color: scheme.primary),
       segmentedButtonTheme: SegmentedButtonThemeData(

@@ -19,7 +19,12 @@ void main() {
         ),
       );
       expect(selected.value, !enabled);
-      await tester.tap(find.text(enabled ? '空闲时做种' : '完成后停止做种'));
+      await tester.tap(
+        find.widgetWithText(
+          CheckedPopupMenuItem<bool>,
+          enabled ? '空闲时做种' : '完成后停止做种',
+        ),
+      );
       await tester.pumpAndSettle();
       expect(ServiceLocator.downloadManager.seedingEnabled, enabled);
       expect(find.text('当前没有下载任务。'), findsOneWidget);

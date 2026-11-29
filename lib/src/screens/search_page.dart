@@ -138,7 +138,20 @@ class _SearchPageState extends State<SearchPage> {
           final SearchViewState state = _viewModel.state;
 
           if (state.isLoading) {
-            return const Center(child: SkeletonBlock(width: 200, height: 32));
+            return ListView.builder(
+              padding: const EdgeInsets.all(16),
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: 5,
+              itemBuilder: (_, _) => const _ResultCard(
+                leading: SkeletonBlock(width: 50, height: 70),
+                title: SkeletonBlock(width: double.infinity, height: 14),
+                subtitle: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SkeletonBlock(width: 80, height: 10),
+                ),
+                trailing: Icon(Icons.chevron_right_rounded),
+              ),
+            );
           }
 
           if (state.errorMessage != null && state.results.isEmpty) {
@@ -192,121 +205,113 @@ class _SearchPageState extends State<SearchPage> {
               final Anime anime = state.results[index];
               final String secureUrl = normalizeImageUrl(anime.imageUrl);
 
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  leading: secureUrl.isNotEmpty
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: CachedNetworkImage(
-                            imageUrl: secureUrl,
-                            width: 50,
-                            height: 70,
-                            fit: BoxFit.cover,
-                            httpHeaders: buildImageHeaders(secureUrl),
-                            placeholder: (context, url) => Container(
-                              width: 50,
-                              height: 70,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHighest,
-                            ),
-                            errorWidget: (context, url, error) => Container(
-                              width: 50,
-                              height: 70,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHighest,
-                              child: const Icon(
-                                Icons.broken_image,
-                                color: Colors.grey,
-                              ),
-                            ),
-                          ),
-                        )
-                      : Container(
+              return _ResultCard(
+                leading: secureUrl.isNotEmpty
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: CachedNetworkImage(
+                          imageUrl: secureUrl,
                           width: 50,
                           height: 70,
-                          decoration: BoxDecoration(
+                          fit: BoxFit.cover,
+                          httpHeaders: buildImageHeaders(secureUrl),
+                          placeholder: (context, url) => Container(
+                            width: 50,
+                            height: 70,
                             color: Theme.of(
                               context,
                             ).colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(10),
                           ),
-                          child: const Icon(
-                            Icons.image_not_supported,
-                            color: Colors.grey,
-                          ),
-                        ),
-                  title: Text.rich(
-                    _highlightTitle(anime.displayName),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle:
-                      anime.displayName == anime.name || anime.name.isEmpty
-                      ? null
-                      : Text(
-                          anime.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (anime.score.isNotEmpty && anime.score != '暂无数据')
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(
-                              0xFFFF9F0A,
-                            ).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              const Icon(
-                                Icons.star_rounded,
-                                size: 13,
-                                color: Color(0xFFFF9F0A),
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                anime.score,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFFFF9F0A),
-                                ),
-                              ),
-                            ],
+                          errorWidget: (context, url, error) => Container(
+                            width: 50,
+                            height: 70,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
+                            child: const Icon(
+                              Icons.broken_image,
+                              color: Colors.grey,
+                            ),
                           ),
                         ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.chevron_right_rounded),
-                    ],
-                  ),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (BuildContext context) => DetailPage(
-                          animeId: anime.id,
-                          initialName: anime.displayName,
-                          subjectType: state.currentSubjectType,
+                      )
+                    : Container(
+                        width: 50,
+                        height: 70,
+                        decoration: BoxDecoration(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.image_not_supported,
+                          color: Colors.grey,
                         ),
                       ),
-                    );
-                  },
+                title: Text.rich(
+                  _highlightTitle(anime.displayName),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                subtitle: anime.displayName == anime.name || anime.name.isEmpty
+                    ? null
+                    : Text(
+                        anime.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (anime.score.isNotEmpty && anime.score != '暂无数据')
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(
+                            0xFFFF9F0A,
+                          ).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 13,
+                              color: Color(0xFFFF9F0A),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              anime.score,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFFF9F0A),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (BuildContext context) => DetailPage(
+                        animeId: anime.id,
+                        initialName: anime.displayName,
+                        subjectType: state.currentSubjectType,
+                      ),
+                    ),
+                  );
+                },
               );
             },
           );
@@ -314,4 +319,33 @@ class _SearchPageState extends State<SearchPage> {
       ),
     );
   }
+}
+
+class _ResultCard extends StatelessWidget {
+  const _ResultCard({
+    required this.leading,
+    required this.title,
+    this.subtitle,
+    required this.trailing,
+    this.onTap,
+  });
+
+  final Widget leading;
+  final Widget title;
+  final Widget? subtitle;
+  final Widget trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: const EdgeInsets.only(bottom: 10),
+    child: ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      leading: leading,
+      title: title,
+      subtitle: subtitle,
+      trailing: trailing,
+      onTap: onTap,
+    ),
+  );
 }

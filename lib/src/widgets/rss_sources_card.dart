@@ -1,3 +1,4 @@
+import 'app_select_menu.dart';
 import '../widgets/app_feedback.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -156,6 +157,7 @@ class _RssSourcesCardState extends State<RssSourcesCard> {
                 isThreeLine: true,
                 onTap: _saving ? null : () => _edit(i),
                 trailing: PopupMenuButton<String>(
+                  clipBehavior: Clip.antiAlias,
                   enabled: !_saving,
                   tooltip: '来源选项',
                   onSelected: (value) {
@@ -287,25 +289,18 @@ class _RssSourceDialogState extends State<RssSourceDialog> {
             ),
           ),
           const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            isExpanded: true,
-            initialValue: _type,
-            decoration: const InputDecoration(labelText: '来源类型'),
-            items: const [
-              DropdownMenuItem(value: 'auto', child: Text('自动识别')),
-              DropdownMenuItem(
-                value: 'subscription',
-                child: Text('订阅源 · 固定地址'),
-              ),
-              DropdownMenuItem(
-                value: 'search',
-                child: Text('搜索源 · 包含 {keyword}'),
-              ),
-            ],
+          AppSelectMenu<String>(
+            label: '来源类型',
+            value: _type,
+            options: const {
+              'auto': '自动识别',
+              'subscription': '订阅源 · 固定地址',
+              'search': '搜索源 · 包含 {keyword}',
+            },
             onChanged: _busy
                 ? null
                 : (value) => setState(() {
-                    _type = value!;
+                    _type = value;
                     _message = null;
                   }),
           ),

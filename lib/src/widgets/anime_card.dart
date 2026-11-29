@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/anime.dart';
 import '../screens/detail_page.dart';
 import '../utils/image_request.dart';
+import 'poster_grid.dart';
 
 class AnimeCard extends StatelessWidget {
   final Anime anime;
@@ -51,7 +52,7 @@ class AnimeCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               AspectRatio(
-                aspectRatio: 2 / 3,
+                aspectRatio: posterAspectRatio,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: CachedNetworkImage(

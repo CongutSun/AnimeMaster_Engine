@@ -10,6 +10,7 @@ import 'package:animemaster/src/screens/rss_inbox_page.dart';
 import 'package:animemaster/src/services/rss_feed_service.dart';
 import 'package:animemaster/src/services/rss_inbox_store.dart';
 import 'package:animemaster/src/widgets/rss_sources_card.dart';
+import 'package:animemaster/src/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -83,6 +84,61 @@ void main() {
         );
   });
   for (final dark in [false, true]) {
+    testWidgets('来源选择菜单的弹层跟随主题、裁切圆角并保留选择 dark=$dark', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final theme = dark
+          ? AppTheme.dark(palette: AppPalette.plum)
+          : AppTheme.light(palette: AppPalette.sea);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.6)),
+            child: child!,
+          ),
+          home: const Scaffold(body: RssSourceDialog()),
+        ),
+      );
+      final field = find.byTooltip('来源类型');
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      final selected = find.widgetWithText(
+        CheckedPopupMenuItem<String>,
+        '自动识别',
+      );
+      expect(
+        tester.widget<CheckedPopupMenuItem<String>>(selected).checked,
+        isTrue,
+      );
+      final surface = tester
+          .widgetList<Material>(
+            find.ancestor(of: selected, matching: find.byType(Material)),
+          )
+          .firstWhere((m) => m.type == MaterialType.card);
+      final shape = surface.shape! as RoundedRectangleBorder;
+      expect(shape.borderRadius, BorderRadius.circular(14));
+      expect(shape.side.color, theme.colorScheme.outlineVariant);
+      expect(surface.clipBehavior, Clip.antiAlias);
+      expect(surface.color, theme.colorScheme.surface);
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<String>, '订阅源 · 固定地址'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('订阅源 · 固定地址'), findsOneWidget);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('订阅源 · 固定地址'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'RSS dialog and inbox fit narrow ${dark ? 'dark' : 'light'} layout',
       (tester) async {
@@ -162,7 +218,9 @@ void main() {
         expect(store.entries.single.state, 'ignored');
         await tester.tap(find.byTooltip('筛选'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('已处理'));
+        await tester.tap(
+          find.widgetWithText(CheckedPopupMenuItem<String>, '已处理'),
+        );
         await tester.pumpAndSettle();
         expect(find.textContaining('已忽略'), findsOneWidget);
         expect(find.textContaining('token='), findsNothing);

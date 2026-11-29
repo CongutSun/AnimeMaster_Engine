@@ -1,3 +1,4 @@
+import '../widgets/app_select_menu.dart';
 import '../widgets/app_feedback.dart';
 import 'dart:async';
 import 'dart:ui';
@@ -577,63 +578,6 @@ class _DetailPageState extends State<DetailPage>
 
   List<String> _extractAliases(String cnName, String originalName) {
     return extractAliases(cnName, originalName, detailData);
-  }
-
-  Widget _buildDropdownRow(
-    String label,
-    IconData icon,
-    Color iconColor,
-    List<String> items,
-    String value,
-    ValueChanged<String?> onChanged,
-  ) {
-    return Row(
-      children: [
-        Icon(icon, color: iconColor, size: 20),
-        const SizedBox(width: 8),
-        Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Container(
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: MenuTheme(
-              data: MenuThemeData(
-                style: MenuStyle(
-                  shape: WidgetStatePropertyAll<OutlinedBorder>(
-                    RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: value,
-                  isExpanded: true,
-                  borderRadius: BorderRadius.circular(14),
-                  items: items
-                      .map(
-                        (e) => DropdownMenuItem(
-                          value: e,
-                          child: Text(e, style: const TextStyle(fontSize: 13)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: onChanged,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
   }
 
   Widget _buildProgressAdjuster(
@@ -1576,22 +1520,23 @@ class _DetailPageState extends State<DetailPage>
             padding: const EdgeInsets.all(16.0),
             child: Column(
               children: [
-                _buildDropdownRow(
-                  '更新状态:',
-                  Icons.rocket_launch,
-                  highlightBlue,
-                  ['未收藏', '想看', '看过', '在看', '搁置', '抛弃'],
-                  currentStatus,
-                  (v) => setState(() => currentStatus = v!),
+                AppSelectMenu<String>(
+                  label: '更新状态',
+                  leading: Icon(Icons.rocket_launch, color: highlightBlue),
+                  value: currentStatus,
+                  options: {
+                    '未收藏': '未收藏',
+                    for (final status in statusToInt.keys) status: status,
+                  },
+                  onChanged: (value) => setState(() => currentStatus = value),
                 ),
                 const SizedBox(height: 12),
-                _buildDropdownRow(
-                  '打分:',
-                  Icons.star,
-                  highlightOrange,
-                  rateOptions,
-                  currentRate,
-                  (v) => setState(() => currentRate = v!),
+                AppSelectMenu<String>(
+                  label: '打分',
+                  leading: Icon(Icons.star, color: highlightOrange),
+                  value: currentRate,
+                  options: {for (final rate in rateOptions) rate: rate},
+                  onChanged: (value) => setState(() => currentRate = value),
                 ),
                 const Divider(height: 24),
                 if (widget.subjectType == 1)

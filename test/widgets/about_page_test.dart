@@ -43,6 +43,12 @@ void main() {
     for (final note in AppRelease.notes) {
       expect(find.text(note), findsOneWidget);
     }
+    for (final version in ['2.5.3', '2.5.2', '2.5.1', '2.4.9']) {
+      final heading = find.text('v$version');
+      await tester.scrollUntilVisible(heading, 200);
+      expect(heading, findsOneWidget);
+    }
+    expect(find.text('新增 B站分 P 离线缓存，可在下载中心管理和播放。'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

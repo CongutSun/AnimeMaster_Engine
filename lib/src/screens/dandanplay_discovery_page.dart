@@ -1,3 +1,4 @@
+import '../widgets/app_select_menu.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
@@ -128,19 +129,16 @@ class _DandanplayDiscoveryPageState extends State<DandanplayDiscoveryPage> {
             if (_category == 'hot' || _category == 'rising')
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: DropdownButtonFormField<String>(
-                  initialValue: _period,
-                  decoration: const InputDecoration(
-                    labelText: '统计周期',
-                    border: InputBorder.none,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'week', child: Text('最近一周')),
-                    DropdownMenuItem(value: 'month', child: Text('最近一月')),
-                    DropdownMenuItem(value: 'quarter', child: Text('最近一季')),
-                  ],
+                child: AppSelectMenu<String>(
+                  label: '统计周期',
+                  value: _period,
+                  options: const {
+                    'week': '最近一周',
+                    'month': '最近一月',
+                    'quarter': '最近一季',
+                  },
                   onChanged: (value) {
-                    if (value != null && value != _period) {
+                    if (value != _period) {
                       _period = value;
                       _load();
                     }
