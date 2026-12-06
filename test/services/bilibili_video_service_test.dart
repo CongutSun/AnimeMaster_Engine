@@ -307,7 +307,18 @@ void main() {
     () async {
       final BilibiliVideo video = await service.loadVideo(_bvid);
       expect(video.parts.map((BilibiliPart p) => p.cid), <int>[101, 202]);
+      playResponse['data']['dash']['video'][3]['backup_url'] = [
+        'http://other.example/avc',
+        'https://cdn.example/avc',
+      ];
+      playResponse['data']['dash']['audio'][1]['backupUrl'] = [
+        'https://other.example/audio',
+      ];
       final media = await service.resolvePart(video, video.parts[1]);
+      expect(media.bilibili!.videoTrack.backups, ['https://other.example/avc']);
+      expect(media.bilibili!.audioTrack.backups, [
+        'https://other.example/audio',
+      ]);
       expect(requests.last.uri.queryParameters['cid'], '202');
       expect(requests.last.uri.queryParameters['w_rid'], isNotEmpty);
       expect(media.url, 'https://cdn.example/avc');

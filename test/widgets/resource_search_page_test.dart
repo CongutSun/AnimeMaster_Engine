@@ -161,7 +161,19 @@ void main() {
     expect(videos.keywords, isEmpty);
     await tester.tap(find.text('B站视频'));
     await tester.pumpAndSettle();
-    expect(videos.keywords, ['测试番剧']);
+    expect(videos.keywords, isEmpty);
+    final input = _field('视频链接、BV 号或关键词');
+    expect(tester.widget<TextField>(input).controller!.text, '测试番剧');
+    await tester.enterText(input, '修改后的关键词');
+    await tester.tap(find.text('网站资源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('B站视频'));
+    await tester.pumpAndSettle();
+    expect(videos.keywords, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, '修改后的关键词');
+    await tester.tap(find.text('打开或搜索'));
+    await tester.pumpAndSettle();
+    expect(videos.keywords, ['修改后的关键词']);
   });
   for (final dark in <bool>[false, true]) {
     for (final landscape in [false, true]) {
@@ -223,7 +235,7 @@ void main() {
           await tester.tap(submit.hitTestable());
         }
         await tester.pumpAndSettle();
-        expect(videos.keywords, ['测试番剧', '新的关键词']);
+        expect(videos.keywords, ['新的关键词']);
         final result = find.text('测试番剧 · 视频 1');
         final scrollable = find
             .descendant(
@@ -284,7 +296,7 @@ void main() {
                 ),
                 home: ResourceSearchPage(
                   animeName: '测试番剧',
-                  aliases: const <String>['测试番剧', 'Test Anime'],
+                  aliases: const <String>['Test Anime'],
                   bangumiSubjectId: 42,
                   bilibiliService: videos,
                   bilibiliAuth: _Auth(),
@@ -295,6 +307,9 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
+        expect(videos.keywords, isEmpty);
+        await tester.tap(find.text('打开或搜索'));
         await tester.pumpAndSettle();
         expect(videos.keywords, <String>['测试番剧']);
         expect(find.byType(MagnetConfigPage), findsNothing);
@@ -405,7 +420,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Test Anime'));
       await tester.pumpAndSettle();
-      expect(videos.keywords, <String>['测试番剧', 'Test Anime']);
+      expect(videos.keywords, <String>['Test Anime']);
       await tester.tap(find.text('测试番剧 · 视频 1'));
       await tester.pumpAndSettle();
       final details = tester.widget<BilibiliVideoDetailsPage>(
@@ -421,7 +436,7 @@ void main() {
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
         'Test Anime',
       );
-      expect(videos.keywords.length, 2);
+      expect(videos.keywords.length, 1);
       expect(tester.takeException(), isNull);
     },
   );
@@ -457,6 +472,9 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(videos.keywords, isEmpty);
+      await tester.tap(find.text('打开或搜索'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('测试番剧 · 视频 1'));
       await tester.pumpAndSettle();

@@ -17,6 +17,7 @@ import '../repositories/download_task_repository.dart';
 import '../services/background_download_service.dart';
 import '../services/bilibili_offline_downloader.dart';
 import '../services/bilibili_video_service.dart';
+import '../services/bilibili_track_file.dart';
 import '../utils/app_storage_paths.dart';
 import '../utils/tracker_pool.dart';
 import '../utils/transfer_policy.dart';
@@ -94,7 +95,7 @@ class DownloadManager extends ChangeNotifier {
   final DownloadTaskRepository _taskRepository;
   final BilibiliOfflineDownloader _bilibili;
   final _biliJobs = <String, _BilibiliJob>{};
-  final _biliErrors = <String, String>{};
+  final _biliStopped = <String, ({String message, double progress})>{};
   String? _runningBili;
   final _deletingBili = <String>{};
   final TorrentTask Function(Torrent, String, bool) _createTask;
@@ -211,7 +212,6 @@ class DownloadManager extends ChangeNotifier {
     try {
       await _taskRepository.upsert(task);
       _taskConfigs[key] = task;
-      _biliErrors.remove(key);
       if (job.cancel.isCancelled) {
         _biliJobs.remove(key);
         job.done.complete();
@@ -243,41 +243,53 @@ class DownloadManager extends ChangeNotifier {
       await _syncBackgroundService();
       if (job.cancel.isCancelled) return;
       notifyListeners();
-      final complete = await _bilibili.download(task, job.cancel, (
-        track,
-        fraction,
-      ) {
-        job.stage = '缓存$track';
-        job.progress = fraction;
-        notifyListeners();
-      });
+      final complete = await _bilibili.download(
+        task,
+        job.cancel,
+        (track, fraction) {
+          job.stage = '缓存$track · ${(fraction * 100).floor()}%';
+          job.progress = fraction;
+          notifyListeners();
+        },
+        onStatus: (message) {
+          job.stage = message;
+          notifyListeners();
+        },
+      );
       if (!job.cancel.isCancelled) {
         final latest = _taskConfigs[key] ?? task;
         final finished = latest.copyWith(
+          savePath: complete.savePath,
+          targetPath: complete.targetPath,
           isCompleted: true,
           isPaused: complete.isPaused,
           targetSize: complete.targetSize,
           audioSize: complete.audioSize,
         );
-        _taskConfigs[key] = finished;
         await _taskRepository.upsert(finished);
+        _biliStopped.remove(key);
+        _taskConfigs[key] = finished;
       }
     } catch (error) {
-      if (!job.cancel.isCancelled) {
-        _biliErrors[key] = error is BilibiliVideoException
-            ? error.message
-            : error is FileSystemException
-            ? '无法保存缓存，请检查剩余空间。'
-            : '缓存失败，请检查网络后重试。';
-      }
+      final reason = job.cancel.isCancelled
+          ? '已暂停'
+          : error is BilibiliVideoException
+          ? error.message
+          : error is FileSystemException
+          ? '无法保存缓存，请检查剩余空间。'
+          : '网络连接失败，请稍后重试。';
+      await _rememberStopped(task, reason);
     } finally {
       _biliJobs.remove(key);
       _runningBili = null;
       _startNextBilibili();
-      final background = _syncBackgroundService();
-      notifyListeners();
-      await background;
-      job.done.complete();
+      try {
+        final background = _syncBackgroundService();
+        notifyListeners();
+        await background;
+      } finally {
+        job.done.complete();
+      }
     }
   }
 
@@ -293,13 +305,22 @@ class DownloadManager extends ChangeNotifier {
     await job.done.future;
   }
 
+  Future<void> _rememberStopped(DownloadTaskInfo task, String reason) async {
+    final saved = await BilibiliTrackFile.retained(task.savePath);
+    final message = [
+      reason,
+      if (saved.label.isNotEmpty) saved.label,
+      '点击继续',
+    ].join(' · ');
+    _biliStopped[task.hash] = (message: message, progress: saved.progress);
+  }
+
   String bilibiliStatus(DownloadTaskInfo task) {
     if (task.isCompleted) return '已缓存 · 可离线观看';
     final job = _biliJobs[task.hash];
-    if (job == null) return _biliErrors[task.hash] ?? '已暂停 · 可重新缓存';
+    if (job == null) return _biliStopped[task.hash]?.message ?? '已暂停 · 点击继续缓存';
     if (_runningBili != task.hash) return '等待缓存';
-    if (job.stage == '正在读取视频') return job.stage;
-    return '${job.stage} · ${(job.progress * 100).round()}%';
+    return job.stage;
   }
 
   Future<void> initPersistedTasks() => _initialization ??= _restoreTasks();
@@ -352,6 +373,7 @@ class DownloadManager extends ChangeNotifier {
           info = info.copyWith(isCompleted: false, isPaused: true);
           await _taskRepository.upsert(info);
         }
+        if (!info.isCompleted) await _rememberStopped(info, '已暂停');
         _taskConfigs[info.hash] = info;
         continue;
       }
@@ -1282,7 +1304,10 @@ class DownloadManager extends ChangeNotifier {
     if (_taskConfigs[hash]?.isCompleted == true) {
       return 1.0;
     }
-    return _biliJobs[hash]?.progress ?? _activeTasks[hash]?.progress ?? 0.0;
+    return _biliJobs[hash]?.progress ??
+        _biliStopped[hash]?.progress ??
+        _activeTasks[hash]?.progress ??
+        0.0;
   }
 
   int getConnectedPeers(String hash) =>
@@ -1352,7 +1377,7 @@ class DownloadManager extends ChangeNotifier {
         await dir.delete(recursive: true);
         await _taskRepository.deleteByHash(hash);
         _taskConfigs.remove(hash);
-        _biliErrors.remove(hash);
+        _biliStopped.remove(hash);
         notifyListeners();
         return true;
       } catch (_) {

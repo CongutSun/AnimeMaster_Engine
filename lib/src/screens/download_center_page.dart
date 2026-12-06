@@ -209,7 +209,7 @@ class DownloadCenterPage extends StatelessWidget {
                   ),
                 if (!complete)
                   IconButton(
-                    tooltip: resume ? (task.isBilibili ? '重新缓存' : '继续') : '暂停',
+                    tooltip: resume ? '继续' : '暂停',
                     icon: Icon(
                       resume ? Icons.play_arrow_rounded : Icons.pause_rounded,
                     ),

@@ -250,8 +250,8 @@ class BilibiliVideoService {
     }
     final Map<String, dynamic> data = _data(response!);
     final Map<String, dynamic> dash = _map(data['dash']);
-    String videoUrl;
-    String? audioUrl;
+    late Map<String, dynamic> picture;
+    Map<String, dynamic>? sound;
     int quality;
     List<BilibiliQuality> qualities = <BilibiliQuality>[];
     if (dash.isNotEmpty) {
@@ -260,11 +260,11 @@ class BilibiliVideoService {
             (Map<String, dynamic> track) =>
                 <int>{6, 16, 32, 64, 80}.contains(_integer(track['id'])) &&
                 _isAvc(track) &&
-                _streamUrl(track).isNotEmpty,
+                _streamUrls(track).isNotEmpty,
           )
           .toList();
       final List<Map<String, dynamic>> audios = _objects(dash['audio'])
-          .where((Map<String, dynamic> track) => _streamUrl(track).isNotEmpty)
+          .where((Map<String, dynamic> track) => _streamUrls(track).isNotEmpty)
           .toList();
       if (videos.isEmpty || audios.isEmpty) {
         throw const BilibiliVideoException('没有兼容的完整音视频流，请在 B站客户端播放。');
@@ -291,33 +291,39 @@ class BilibiliVideoService {
         (Map<String, dynamic> a, Map<String, dynamic> b) =>
             _integer(b['bandwidth']).compareTo(_integer(a['bandwidth'])),
       );
-      videoUrl = _streamUrl(selected);
-      audioUrl = _streamUrl(audios.first);
+      picture = selected;
+      sound = audios.first;
       quality = _integer(selected['id']);
     } else {
       final List<Map<String, dynamic>> streams = _objects(data['durl']);
-      if (streams.length != 1 || _streamUrl(streams.first).isEmpty) {
+      if (streams.length != 1 || _streamUrls(streams.first).isEmpty) {
         throw const BilibiliVideoException('这个视频暂时没有可播放的完整流。');
       }
-      videoUrl = _streamUrl(streams.first);
+      picture = streams.first;
       quality = _integer(data['quality']);
     }
     final String qualityLabel = _qualityLabel(quality);
     if (qualities.isEmpty) {
       qualities = <BilibiliQuality>[BilibiliQuality(quality, qualityLabel)];
     }
+    final videoUrls = _streamUrls(picture);
+    final audioUrls = sound == null ? <String>[] : _streamUrls(sound);
     return PlayableMedia(
       title: '${video.title} · ${part.label}',
       subjectTitle: video.title,
       episodeLabel: part.label,
-      url: videoUrl,
-      audioUrl: audioUrl,
+      url: videoUrls.first,
+      audioUrl: audioUrls.firstOrNull,
       headers: _headers,
       bilibili: BilibiliPlayback(
         video: video,
         part: part,
         qualityLabel: qualityLabel,
         qualityId: quality,
+        videoTrack: _trackInfo(picture, videoUrls),
+        audioTrack: sound == null
+            ? const BilibiliTrackInfo()
+            : _trackInfo(sound, audioUrls),
         restrictedToStreaming:
             _flag(data['is_preview']) || _flag(data['is_drm']),
         qualities: List<BilibiliQuality>.unmodifiable(qualities),
@@ -513,7 +519,16 @@ class BilibiliVideoService {
         (code == 0 && _text(track['codecs']).toLowerCase().startsWith('avc1.'));
   }
 
-  static String _streamUrl(Map<String, dynamic> track) {
+  static BilibiliTrackInfo _trackInfo(
+    Map<String, dynamic> track,
+    List<String> urls,
+  ) => BilibiliTrackInfo(
+    backups: List.unmodifiable(urls.skip(1)),
+    format: [track['id'], track['codecid'], track['codecs']].join('/'),
+    size: _integer(track['size']),
+  );
+
+  static List<String> _streamUrls(Map<String, dynamic> track) {
     final List<dynamic> candidates = <dynamic>[
       track['baseUrl'],
       track['base_url'],
@@ -521,14 +536,15 @@ class BilibiliVideoService {
       if (track['backupUrl'] is List) ...track['backupUrl'] as List,
       if (track['backup_url'] is List) ...track['backup_url'] as List,
     ];
+    final urls = <String>{};
     for (final dynamic value in candidates) {
       final Uri? uri = Uri.tryParse(_text(value));
       if (uri != null &&
           uri.host.isNotEmpty &&
           (uri.scheme == 'https' || uri.scheme == 'http')) {
-        return uri.replace(scheme: 'https').toString();
+        urls.add(uri.replace(scheme: 'https').toString());
       }
     }
-    return '';
+    return urls.toList(growable: false);
   }
 }

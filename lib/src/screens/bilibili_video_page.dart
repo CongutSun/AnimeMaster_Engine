@@ -72,7 +72,8 @@ class _BilibiliVideoPageState extends State<BilibiliVideoPage> {
       if (mounted) setState(() => _error = '无法读取本机授权，请打开登录页重试。');
     }
     if (!mounted) return;
-    if (initialKeyword.isNotEmpty &&
+    if (!widget.embedded &&
+        initialKeyword.isNotEmpty &&
         _input.text == initialKeyword &&
         _page == 0) {
       await _openInput();

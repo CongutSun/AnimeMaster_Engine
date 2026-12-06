@@ -28,11 +28,25 @@ class BilibiliVideo {
   }) : parts = List<BilibiliPart>.unmodifiable(parts);
 }
 
+class BilibiliTrackInfo {
+  final List<String> backups;
+  final String format;
+  final int size;
+
+  const BilibiliTrackInfo({
+    this.backups = const [],
+    this.format = '',
+    this.size = 0,
+  });
+}
+
 class BilibiliPlayback {
   final BilibiliVideo video;
   final BilibiliPart part;
   final String qualityLabel;
   final int qualityId;
+  final BilibiliTrackInfo videoTrack;
+  final BilibiliTrackInfo audioTrack;
   final bool restrictedToStreaming;
   final List<BilibiliQuality> qualities;
 
@@ -41,6 +55,8 @@ class BilibiliPlayback {
     required this.part,
     required this.qualityLabel,
     this.qualityId = 0,
+    this.videoTrack = const BilibiliTrackInfo(),
+    this.audioTrack = const BilibiliTrackInfo(),
     this.restrictedToStreaming = false,
     this.qualities = const <BilibiliQuality>[],
   });

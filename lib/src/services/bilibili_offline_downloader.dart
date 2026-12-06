@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
+import '../models/bilibili_video.dart';
 import '../models/download_task_info.dart';
+import 'bilibili_track_file.dart';
+import 'bilibili_track_transfer.dart';
 import '../utils/app_storage_paths.dart';
 import 'bilibili_video_service.dart';
 
@@ -28,147 +31,107 @@ class BilibiliOfflineDownloader {
   Future<DownloadTaskInfo> download(
     DownloadTaskInfo task,
     CancelToken cancel,
-    void Function(String track, double fraction) progress,
-  ) async {
+    void Function(String track, double fraction) progress, {
+    void Function(String message)? onStatus,
+  }) async {
     final match = DownloadTaskInfo.bilibiliKey.firstMatch(task.hash)!;
-    final video = await _videos.loadVideo(match[1]!);
-    if (!video.allowsDownload) {
-      throw const BilibiliVideoException('这个视频未开放离线缓存。');
-    }
-    final part = video.parts
-        .where((p) => p.cid == int.parse(match[2]!))
-        .firstOrNull;
-    if (part == null) throw const BilibiliVideoException('这个分 P 已不可用。');
-    if (cancel.isCancelled) throw cancel.cancelError!;
-    final media = await _videos.resolvePart(video, part);
-    if (media.bilibili?.restrictedToStreaming == true) {
-      throw const BilibiliVideoException('当前分 P 仅提供在线播放。');
-    }
-    if (cancel.isCancelled) throw cancel.cancelError!;
+    final bvid = match[1]!;
+    final cid = int.parse(match[2]!);
     final dir = await directoryFor(task.hash);
     final picture = File('${dir.path}/video.mp4');
     final sound = File('${dir.path}/audio.m4a');
-    try {
-      final pictureSize = await _track(
-        media.url,
-        picture,
-        media.headers,
-        cancel,
-        (fraction) => progress('视频', fraction),
-      );
-      final audioUrl = media.audioUrl;
-      final audioSize = audioUrl == null
-          ? 0
-          : await _track(
-              audioUrl,
-              sound,
-              media.headers,
-              cancel,
-              (fraction) => progress('音频', fraction),
-            );
-      if (audioSize == 0 && await sound.exists()) await sound.delete();
-      if (cancel.isCancelled) throw cancel.cancelError!;
-      return task.copyWith(
-        savePath: dir.path,
-        targetPath: picture.path,
-        targetSize: pictureSize,
-        audioSize: audioSize,
-        isCompleted: true,
-        isPaused: false,
-      );
-    } catch (_) {
-      for (final file in [picture, sound]) {
-        if (await file.exists()) await file.delete();
-      }
-      rethrow;
-    }
-  }
 
-  Future<int> _track(
-    String url,
-    File destination,
-    Map<String, String>? headers,
-    CancelToken cancel,
-    void Function(double) progress,
-  ) async {
-    var uri = Uri.parse(url);
-    for (var hop = 0; hop <= 4; hop++) {
-      final host = uri.host.toLowerCase();
-      const domains = [
-        'bilivideo.com',
-        'bilivideo.cn',
-        'bilibili.com',
-        'hdslb.com',
-      ];
-      if (uri.scheme != 'https' ||
-          uri.userInfo.isNotEmpty ||
-          !(domains.any((d) => host == d || host.endsWith('.$d')) ||
-              (host.startsWith('upos-') && host.endsWith('.akamaized.net')))) {
-        throw const BilibiliVideoException('缓存地址不可用，请重新读取视频。');
+    for (var attempt = 0; ; attempt++) {
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      if (attempt > 0) onStatus?.call('正在重新获取媒体地址');
+      final video = await _videos.loadVideo(bvid);
+      if (!video.allowsDownload) {
+        throw const BilibiliVideoException('这个视频未开放离线缓存。');
       }
-      final response = await _client.getUri<ResponseBody>(
-        uri,
-        cancelToken: cancel,
-        options: Options(
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          validateStatus: (s) => s != null && s < 400,
-          headers: {
-            for (final e in (headers ?? <String, String>{}).entries)
-              if (['referer', 'user-agent'].contains(e.key.toLowerCase()))
-                e.key: e.value,
-            'Accept-Encoding': 'identity',
-          },
-        ),
-      );
-      final body = response.data!;
-      if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
-        await body.stream.listen(null).cancel();
-        final location = response.headers.value('location');
-        if (location == null) break;
-        uri = uri.resolve(location);
-        continue;
+      final part = video.parts.where((p) => p.cid == cid).firstOrNull;
+      if (part == null) throw const BilibiliVideoException('这个分 P 已不可用。');
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      final media = await _videos.resolvePart(video, part);
+      final playback = media.bilibili;
+      if (playback == null ||
+          playback.video.bvid != bvid ||
+          playback.part.cid != cid ||
+          playback.restrictedToStreaming) {
+        throw const BilibiliVideoException('当前分 P 仅提供在线播放。');
       }
-      final length =
-          int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
-      final type = (response.headers.value('content-type') ?? '').toLowerCase();
-      if (response.statusCode != 200 ||
-          response.headers.value('content-range') != null ||
-          length <= 0 ||
-          type.startsWith('text/') ||
-          type.contains('json') ||
-          type.contains('xml')) {
-        await body.stream.listen(null).cancel();
-        throw const BilibiliVideoException('未取得完整的媒体文件，请重试。');
+      final transfer = BilibiliTrackTransfer(_client, cancel, media.headers);
+      final audioUrl = media.audioUrl;
+      final identity = [task.hash, playback.qualityId, audioUrl != null];
+      Future<int> track(
+        String label,
+        String url,
+        File destination,
+        BilibiliTrackInfo info,
+      ) async {
+        final file = BilibiliTrackFile(destination, [
+          ...identity,
+          label,
+          info.format,
+          info.size,
+          Uri.parse(url).path,
+        ]);
+        String? failure;
+        for (final candidate in {url, ...info.backups}.take(4)) {
+          if (cancel.isCancelled) throw cancel.cancelError!;
+          if (failure != null) onStatus?.call('$label节点不可用，正在切换备用节点');
+          try {
+            return await transfer.fetch(
+              candidate,
+              file,
+              info.size,
+              (fraction) => progress(label, fraction),
+            );
+          } on FileSystemException {
+            throw BilibiliVideoException('$label保存失败，请检查剩余空间。');
+          } on BilibiliVideoException catch (e) {
+            failure = e.message;
+          } on FormatException {
+            failure = '节点返回的地址或响应格式异常';
+          } on DioException {
+            failure = '网络连接失败或超时';
+          } on IOException {
+            failure = '传输中断';
+          }
+        }
+        throw _TrackFailure('$label缓存失败，$failure');
       }
-      var received = 0;
-      var lastPercent = -1;
-      final output = destination.openWrite();
+
       try {
-        progress(0);
-        await output.addStream(
-          body.stream.map((chunk) {
-            if (cancel.isCancelled) throw cancel.cancelError!;
-            received += chunk.length;
-            if (received > length) {
-              throw const BilibiliVideoException('媒体文件长度不符，请重试。');
-            }
-            final percent = received * 100 ~/ length;
-            if (percent != lastPercent) {
-              lastPercent = percent;
-              progress(received / length);
-            }
-            return chunk;
-          }),
+        final pictureSize = await track(
+          '视频',
+          media.url,
+          picture,
+          playback.videoTrack,
         );
-      } finally {
-        await output.close();
+        final audioSize = audioUrl == null
+            ? 0
+            : await track('音频', audioUrl, sound, playback.audioTrack);
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        if (audioUrl == null) await BilibiliTrackFile(sound, identity).clear();
+        return task.copyWith(
+          savePath: dir.path,
+          targetPath: picture.path,
+          targetSize: pictureSize,
+          audioSize: audioSize,
+          isCompleted: true,
+          isPaused: false,
+        );
+      } on _TrackFailure catch (error) {
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        if (attempt == 1) {
+          throw BilibiliVideoException(error.message);
+        }
       }
-      if (received != length || await destination.length() != length) {
-        throw const BilibiliVideoException('媒体文件下载不完整，请重试。');
-      }
-      return length;
     }
-    throw const BilibiliVideoException('缓存地址跳转失败，请重试。');
   }
+}
+
+class _TrackFailure implements Exception {
+  final String message;
+  const _TrackFailure(this.message);
 }
