@@ -24,7 +24,14 @@ class _Settings extends SettingsProvider {
 }
 
 class _ProgressAdapter implements HttpClientAdapter {
-  _ProgressAdapter({this.includeFinished = false});
+  _ProgressAdapter({
+    this.includeFinished = false,
+    this.paged = false,
+    this.failWrite = false,
+  });
+  final bool paged;
+  final bool failWrite;
+  final offsets = <int>[];
   final bool includeFinished;
   final releaseWrite = Completer<void>();
   int progress = 5;
@@ -38,13 +45,17 @@ class _ProgressAdapter implements HttpClientAdapter {
     if (options.method == 'POST') {
       writes++;
       await releaseWrite.future;
+      if (failWrite) return ResponseBody.fromString('{}', 400);
       progress = 6;
     }
+    final offset = int.parse(options.uri.queryParameters['offset'] ?? '0');
+    if (options.method == 'GET') offsets.add(offset);
     return ResponseBody.fromString(
       jsonEncode({
+        if (paged) ...{'total': 3, 'offset': offset},
         'data': [
           {
-            'subject': {'id': 1, 'name': '测试番剧', 'eps': 12},
+            'subject': {'id': offset + 1, 'name': '测试番剧', 'eps': 12},
             'ep_status': progress,
           },
           if (includeFinished)
@@ -71,6 +82,48 @@ class _ProgressAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  for (final fail in [false, true]) {
+    testWidgets('第二页更新保留前后页及滚动位置，失败仅回滚目标条目 $fail', (tester) async {
+      final dio = DioClient().dio;
+      final original = dio.httpClientAdapter;
+      final adapter = _ProgressAdapter(paged: true, failWrite: fail);
+      dio.httpClientAdapter = adapter;
+      addTearDown(() => dio.httpClientAdapter = original);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsProvider>.value(
+          value: _Settings(),
+          child: const MaterialApp(home: CollectionPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> more() async {
+        await tester.ensureVisible(find.text('加载更多'));
+        await tester.tap(find.text('加载更多'));
+        await tester.pumpAndSettle();
+      }
+
+      await more();
+      final action = find.text('看完+1').last;
+      await tester.ensureVisible(action);
+      final before = tester.getTopLeft(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(adapter.writes, 1);
+      expect(find.text('6 / 12 集'), findsOneWidget);
+      adapter.releaseWrite.complete();
+      await tester.pumpAndSettle();
+      expect(adapter.offsets, [0, 1]);
+      expect(find.text('5 / 12 集'), findsNWidgets(fail ? 2 : 1));
+      expect(tester.getTopLeft(action), before);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await more();
+      expect(adapter.offsets, [0, 1, 2]);
+      expect(find.text('看完+1'), findsNWidgets(3));
+    });
+  }
   testWidgets(
     'progress survives reopening and repeated taps cannot submit concurrent writes',
     (tester) async {

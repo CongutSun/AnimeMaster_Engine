@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:animemaster/src/models/download_task_info.dart';
+import 'package:animemaster/src/models/cache_episode_file.dart';
 import 'package:animemaster/src/models/online_episode_source.dart';
 import 'package:animemaster/src/repositories/download_task_repository.dart';
 import 'package:animemaster/src/repositories/playback_progress_repository.dart';
@@ -117,6 +118,38 @@ void main() {
     expect(await available(), isTrue);
     await File(task.targetPath).delete();
     expect(await available(), isFalse);
+  });
+
+  test('数据库重新加载缺集合集后仅为完整集显示已缓存', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final downloads = DownloadTaskRepository(db);
+    await downloads.upsert(
+      task.copyWith(
+        isCompleted: false,
+        isPaused: true,
+        files: [
+          CacheEpisodeFile(
+            task.targetPath,
+            3,
+            '第 40 集',
+            episodeId: 140,
+            state: CacheFileState.available,
+          ),
+          CacheEpisodeFile(
+            '${temp.path}/41.mp4',
+            3,
+            '第 41 集',
+            episodeId: 141,
+            state: CacheFileState.missing,
+          ),
+        ],
+      ),
+    );
+    expect(await downloads.watchOfflineEpisode(12, 140, '').first, isTrue);
+    expect(await downloads.watchOfflineEpisode(12, 141, '').first, isFalse);
+    await File(task.targetPath).writeAsBytes([1]);
+    expect(await downloads.watchOfflineEpisode(12, 140, '').first, isFalse);
   });
 
   test('最后观看记录按作品和更新时间选取，忽略无分集关联的记录', () async {

@@ -17,6 +17,16 @@ class Anime {
     this.epStatus = 0,
   });
 
+  Anime withProgress(int progress) => Anime(
+    id: id,
+    name: name,
+    nameCn: nameCn,
+    imageUrl: imageUrl,
+    score: score,
+    eps: eps,
+    epStatus: progress,
+  );
+
   factory Anime.fromJson(Map<String, dynamic> json) {
     // 兼容普通 API 和个人收藏 API (收藏 API 的实体在 'subject' 字段里)
     final subject = json['subject'] ?? json;

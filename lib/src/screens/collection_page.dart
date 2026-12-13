@@ -117,97 +117,94 @@ class _CollectionPageState extends State<CollectionPage> {
     }
   }
 
-  Future<void> _directAddEp(int subjectId) async {
-    if (!_updatingIds.add(subjectId)) return;
+  void _replaceProgress(Anime before, Anime after) {
+    if (!mounted) return;
+    final index = collectionList.indexOf(before);
+    if (index >= 0) setState(() => collectionList[index] = after);
+  }
+
+  Future<void> _directAddEp(Anime anime) async {
+    if (!_updatingIds.add(anime.id)) return;
+    final settings = context.read<SettingsProvider>();
+    final generation = settings.authGeneration;
+    final next = anime.withProgress(anime.epStatus + 1);
     setState(() {});
     try {
-      final SettingsProvider settings = Provider.of<SettingsProvider>(
-        context,
-        listen: false,
-      );
-      final account = settings.bgmAcc;
       await settings.ensureBangumiAccessToken();
-      if (!mounted || settings.bgmAcc != account) {
+      if (!mounted ||
+          generation != settings.authGeneration ||
+          !collectionList.contains(anime)) {
         return;
       }
-      final String token = settings.bgmToken;
-
-      if (token.isEmpty) {
+      if (settings.bgmToken.isEmpty) {
         AppFeedback.show(
           context,
-          const SnackBar(content: Text('缺少 Token，请先在设置中配置！')),
+          const SnackBar(content: Text('请先登录 Bangumi。')),
         );
         return;
       }
-
-      final index = collectionList.indexWhere((item) => item.id == subjectId);
-      if (index < 0) return;
-      final anime = collectionList[index];
-      int currentEp = anime.epStatus;
-      int totalEp = anime.eps;
-
-      if (totalEp > 0 && currentEp >= totalEp) {
-        AppFeedback.show(context, const SnackBar(content: Text('已经看完啦！')));
-        return;
-      }
-
-      setState(() {
-        collectionList[index] = Anime(
-          id: anime.id,
-          name: anime.name,
-          nameCn: anime.nameCn,
-          imageUrl: anime.imageUrl,
-          score: anime.score,
-          eps: anime.eps,
-          epStatus: currentEp + 1,
-        );
-      });
-
-      bool success = await BangumiApi.instance.updateEpisodeStatus(
+      _replaceProgress(anime, next);
+      final success = await BangumiApi.instance.updateEpisodeStatus(
         anime.id,
-        token,
-        currentEp + 1,
+        settings.bgmToken,
+        next.epStatus,
       );
-
-      if (!mounted || settings.bgmAcc != account) return;
-
-      if (success) {
-        AppFeedback.show(
-          context,
-          SnackBar(
-            content: Text('✅ 《${anime.displayName}》 进度已更新为 ${currentEp + 1}'),
-            duration: const Duration(seconds: 1),
-          ),
-        );
-      } else {
-        // 失败回滚：把旧的数据还原回去
-        setState(() {
-          final rollbackIndex = collectionList.indexWhere(
-            (item) => item.id == subjectId,
-          );
-          if (rollbackIndex >= 0) collectionList[rollbackIndex] = anime;
-        });
-        AppFeedback.show(
-          context,
-          const SnackBar(
-            content: Text('❌ 同步失败，请检查网络！'),
-            backgroundColor: Colors.red,
-          ),
-        );
+      if (!success) throw StateError('同步失败');
+      if (!mounted ||
+          generation != settings.authGeneration ||
+          !collectionList.contains(next)) {
+        return;
       }
+      AppFeedback.show(
+        context,
+        SnackBar(
+          content: Text('✅ 《${anime.displayName}》 进度已更新为 ${next.epStatus}'),
+          duration: const Duration(seconds: 1),
+        ),
+      );
     } catch (_) {
-      if (mounted) {
-        AppFeedback.show(context, const SnackBar(content: Text('同步失败，请重试。')));
+      if (!mounted ||
+          generation != settings.authGeneration ||
+          !collectionList.contains(next)) {
+        return;
       }
+      _replaceProgress(next, anime);
+      AppFeedback.show(context, const SnackBar(content: Text('同步失败，已恢复原进度。')));
     } finally {
-      if (mounted) await _loadCollection();
-      _updatingIds.remove(subjectId);
+      _updatingIds.remove(anime.id);
       if (mounted) setState(() {});
     }
   }
 
+  Future<void> _refreshEntry(Anime anime) async {
+    if (!mounted || !collectionList.contains(anime)) return;
+    final settings = context.read<SettingsProvider>();
+    final generation = settings.authGeneration;
+    final data = await BangumiApi.instance.getUserCollection(
+      anime.id,
+      settings.bgmAcc,
+      settings.bgmToken,
+    );
+    if (!mounted ||
+        data == null ||
+        generation != settings.authGeneration ||
+        !collectionList.contains(anime)) {
+      return;
+    }
+    if (data['type'] is int && data['type'] != currentType) {
+      setState(() {
+        collectionList.remove(anime);
+        if (_nextOffset != null && _nextOffset! > 0) {
+          _nextOffset = _nextOffset! - 1;
+        }
+      });
+    } else if (data['ep_status'] is int) {
+      _replaceProgress(anime, anime.withProgress(data['ep_status']));
+    }
+  }
+
   Future<void> _showUpdateBottomSheet(BuildContext context, Anime anime) async {
-    final result = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -218,9 +215,7 @@ class _CollectionPageState extends State<CollectionPage> {
       ),
     );
 
-    if (result == true) {
-      await _loadCollection();
-    }
+    if (result != null) _replaceProgress(anime, anime.withProgress(result));
   }
 
   @override
@@ -331,7 +326,7 @@ class _CollectionPageState extends State<CollectionPage> {
                                     ),
                                   ),
                                 );
-                                if (mounted) await _loadCollection();
+                                if (mounted) await _refreshEntry(anime);
                               },
                             ),
                           ),
@@ -360,7 +355,7 @@ class _CollectionPageState extends State<CollectionPage> {
                                           (anime.eps > 0 &&
                                               anime.epStatus >= anime.eps)
                                     ? null
-                                    : () => _directAddEp(anime.id),
+                                    : () => _directAddEp(anime),
                                 child: Text(book ? '快捷更新' : '看完+1'),
                               ),
                             ),
@@ -487,7 +482,7 @@ class _UpdateProgressSheetState extends State<_UpdateProgressSheet> {
           backgroundColor: Colors.green,
         ),
       );
-      Navigator.pop(context, true);
+      Navigator.pop(context, currentEp);
     } else {
       AppFeedback.show(
         context,

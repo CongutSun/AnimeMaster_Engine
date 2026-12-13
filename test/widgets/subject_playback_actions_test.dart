@@ -73,6 +73,33 @@ PlaybackProgressRecord record(int id, int positionMs) => PlaybackProgressRecord(
 );
 
 void main() {
+  testWidgets('关闭观看记录后详情页立即隐藏已有续播提示', (tester) async {
+    final records = StreamController<PlaybackProgressRecord?>();
+    addTearDown(records.close);
+    Widget actions(bool remember) => MaterialApp(
+      home: Scaffold(
+        body: SubjectPlaybackActions(
+          history: remember ? records.stream : null,
+          episodes: const [
+            {'id': 40, 'ep': 40},
+          ],
+          watchOffline: (_, _) => Stream.value(true),
+          onResume: (_, _) => fail('历史入口已关闭'),
+          onSearch: () {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(actions(true));
+    records.add(record(40, 754321));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('上次看到'), findsOneWidget);
+    await tester.pumpWidget(actions(false));
+    await tester.pumpAndSettle();
+    expect(records.hasListener, isFalse);
+    expect(find.textContaining('上次看到'), findsNothing);
+    expect(find.text('搜索资源'), findsOneWidget);
+  });
+
   testWidgets('详情页从首个分页续播第 40 集时播放器仍收到全 45 集', (tester) async {
     final dio = DioClient().dio;
     final previous = dio.httpClientAdapter;

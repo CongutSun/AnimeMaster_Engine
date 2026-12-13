@@ -11,6 +11,7 @@ import '../models/bangumi_auth_gateway_models.dart';
 import '../models/bangumi_user_profile.dart';
 import '../models/rss_resource.dart';
 import '../services/resource_catalog.dart';
+import '../services/public_resource_routes.dart';
 import '../services/bangumi_auth_gateway_service.dart';
 import '../services/bangumi_oauth_service.dart';
 
@@ -33,6 +34,16 @@ class SettingsProvider with ChangeNotifier {
 
   List<Map<String, String>> _rssSources = <Map<String, String>>[];
   bool _isLoaded = false;
+  String? _unreadableRss;
+  bool _rssReadFailed = false;
+  bool get rssRecoveryNeeded => _unreadableRss != null || _rssReadFailed;
+  bool _disposed = false;
+  @override
+  void dispose() {
+    _disposed = true;
+    _invalidateAuth();
+    super.dispose();
+  }
 
   String _closeAction = 'minimize';
   String _themeMode = 'System';
@@ -189,10 +200,46 @@ class SettingsProvider with ChangeNotifier {
   bool get autoCheckUpdates => _autoCheckUpdates;
   bool get enablePictureInPicture => _enablePictureInPicture;
   String get resumePlaybackBehavior => _resumePlaybackBehavior;
+  bool _allowResourceProxy = false;
+  bool get allowResourceProxy => _allowResourceProxy;
+  Future<void> setResourceProxy(bool allow) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(PublicResourceRoutes.preference, allow)) {
+      throw StateError('代理设置保存失败');
+    }
+    _allowResourceProxy = allow;
+    notifyListeners();
+  }
+
+  bool get remembersPlayback => _resumePlaybackBehavior != 'never';
   bool get autoPlayNextEpisode => _autoPlayNextEpisode;
   bool get enableHapticFeedback => _enableHapticFeedback;
 
-  SettingsProvider() {
+  final BangumiAuthGatewayService Function(String) _gatewayFor;
+  final Future<BangumiUserProfile> Function(String) _loadProfile;
+  Future<void> _authWrites = Future.value();
+  Future<bool>? _refreshing;
+  int _authGeneration = 0;
+  int get authGeneration => _authGeneration;
+
+  void _invalidateAuth() {
+    _authGeneration++;
+    _refreshing = null;
+  }
+
+  Future<void> _queueAuthWrite(Future<void> Function() action) {
+    final operation = _authWrites.then((_) => action());
+    _authWrites = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  SettingsProvider({
+    BangumiAuthGatewayService Function(String)? gatewayFor,
+    Future<BangumiUserProfile> Function(String)? loadProfile,
+  }) : _gatewayFor =
+           gatewayFor ?? ((url) => BangumiAuthGatewayService(baseUrl: url)),
+       _loadProfile =
+           loadProfile ?? BangumiOAuthService().fetchCurrentUserProfile {
     EngineBridge().wakeUpEngine();
     _loadFuture = _loadSettings();
   }
@@ -200,118 +247,175 @@ class SettingsProvider with ChangeNotifier {
   Future<void> initialize() => _loadFuture;
 
   Future<void> _loadSettings() async {
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final generation = _authGeneration;
+    late SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      _rssReadFailed = true;
+      _isLoaded = true;
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    T? value<T>(String key) {
+      final raw = prefs.get(key);
+      return raw is T ? raw : null;
+    }
 
-    final envelope = prefs.getString('signed_source_catalog');
+    Future<String?> secret(String key) async {
+      try {
+        return await _secureStorage.read(key: key);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final envelope = value<String>('signed_source_catalog');
     if (envelope != null) {
       try {
         final saved = ResourceCatalog.verify(envelope);
         if (saved.revision > _catalog.revision) _catalog = saved;
       } catch (_) {}
     }
-    _websiteFirst = prefs.getBool('search_website_first') ?? false;
-    _bgmAcc = prefs.getString('bgm_acc') ?? '';
-    _closeAction = prefs.getString('close_action') ?? 'minimize';
-    _palette = prefs.getString('ui_palette') ?? 'ink';
-    _serifTitles = prefs.getBool('ui_serif_titles') ?? true;
-    _themeMode = _normalizeThemeMode(prefs.getString('theme_mode'));
-    _customBgPath = prefs.getString('custom_bg_path') ?? '';
-    final String? storedUpdateFeedUrl = prefs.getString('app_update_feed_url');
+    _allowResourceProxy = value<bool>(PublicResourceRoutes.preference) ?? false;
+    _websiteFirst = value<bool>('search_website_first') ?? false;
+    _closeAction = value<String>('close_action') ?? 'minimize';
+    _palette = value<String>('ui_palette') ?? 'ink';
+    _serifTitles = value<bool>('ui_serif_titles') ?? true;
+    _themeMode = _normalizeThemeMode(value<String>('theme_mode'));
+    _customBgPath = value<String>('custom_bg_path') ?? '';
+    final String? storedUpdateFeedUrl = value<String>('app_update_feed_url');
     _appUpdateFeedUrl = _normalizeAppUpdateFeedUrl(storedUpdateFeedUrl);
     if (storedUpdateFeedUrl != _appUpdateFeedUrl) {
-      await prefs.setString('app_update_feed_url', _appUpdateFeedUrl);
+      try {
+        await prefs.setString('app_update_feed_url', _appUpdateFeedUrl);
+      } catch (_) {}
     }
-    _autoCheckUpdates = prefs.getBool('app_auto_check_updates') ?? false;
+    _autoCheckUpdates = value<bool>('app_auto_check_updates') ?? false;
     _enablePictureInPicture =
-        prefs.getBool('playback_enable_picture_in_picture') ?? false;
+        value<bool>('playback_enable_picture_in_picture') ?? false;
     _resumePlaybackBehavior = _normalizeResumePlaybackBehavior(
-      prefs.getString('playback_resume_behavior'),
+      value<String>('playback_resume_behavior'),
     );
     _autoPlayNextEpisode =
-        prefs.getBool('playback_auto_play_next_episode') ?? false;
-    _enableHapticFeedback = prefs.getBool('ui_enable_haptic_feedback') ?? false;
-    _bgmNickname = prefs.getString('bgm_nickname') ?? '';
-    _bgmAvatarUrl = prefs.getString('bgm_avatar_url') ?? '';
-    _bgmBio = prefs.getString('bgm_bio') ?? '';
-    final String? storedGatewayUrl = prefs.getString('bgm_auth_gateway_url');
-    _bgmAuthGatewayUrl = _normalizeBangumiAuthGatewayUrl(storedGatewayUrl);
-    BangumiGatewayConfig.configure(_bgmAuthGatewayUrl);
-    if (storedGatewayUrl != _bgmAuthGatewayUrl) {
-      await prefs.setString('bgm_auth_gateway_url', _bgmAuthGatewayUrl);
+        value<bool>('playback_auto_play_next_episode') ?? false;
+    _enableHapticFeedback = value<bool>('ui_enable_haptic_feedback') ?? false;
+    _dandanplayAppId = value<String>('dandanplay_app_id') ?? '';
+    final token = await secret('bgm_token') ?? '';
+    final sessionId = await secret('bgm_gateway_session_id') ?? '';
+    if (generation == _authGeneration) {
+      _bgmToken = token;
+      _bgmGatewaySessionId = sessionId;
+      _bgmAcc = value<String>('bgm_acc') ?? '';
+      _bgmNickname = value<String>('bgm_nickname') ?? '';
+      _bgmAvatarUrl = value<String>('bgm_avatar_url') ?? '';
+      _bgmBio = value<String>('bgm_bio') ?? '';
+      _bgmTokenExpiresAt = DateTime.tryParse(
+        value<String>('bgm_token_expires_at') ?? '',
+      );
+      final storedGatewayUrl = value<String>('bgm_auth_gateway_url');
+      final url = _normalizeBangumiAuthGatewayUrl(storedGatewayUrl);
+      _bgmAuthGatewayUrl = url;
+      BangumiGatewayConfig.configure(url);
+      if (storedGatewayUrl != url) {
+        try {
+          await _queueAuthWrite(() async {
+            await prefs.setString('bgm_auth_gateway_url', url);
+          });
+        } catch (_) {}
+      }
     }
-    _dandanplayAppId = prefs.getString('dandanplay_app_id') ?? '';
+    _dandanplayAppSecret = await secret('dandanplay_app_secret') ?? '';
 
-    final String? expiresAtRaw = prefs.getString('bgm_token_expires_at');
-    if (expiresAtRaw != null && expiresAtRaw.isNotEmpty) {
-      _bgmTokenExpiresAt = DateTime.tryParse(expiresAtRaw);
+    try {
+      await _restoreRss(prefs);
+    } catch (_) {
+      _rssReadFailed = true;
     }
+    if (_disposed) return;
+    _isLoaded = true;
+    notifyListeners();
+    if (!hasBangumiToken) return;
+    await _refreshInitialAccount(generation);
+  }
 
-    _bgmToken = await _secureStorage.read(key: 'bgm_token') ?? '';
-    _bgmGatewaySessionId =
-        await _secureStorage.read(key: 'bgm_gateway_session_id') ?? '';
-    _dandanplayAppSecret =
-        await _secureStorage.read(key: 'dandanplay_app_secret') ?? '';
+  Future<void> _refreshInitialAccount(int generation) async {
+    if (generation == _authGeneration && _shouldRefreshBangumiToken()) {
+      await ensureBangumiAccessToken(forceRefresh: true);
+    }
+    if (generation == _authGeneration &&
+        _bgmToken.trim().isNotEmpty &&
+        (_bgmNickname.trim().isEmpty || _bgmAvatarUrl.trim().isEmpty)) {
+      await refreshBangumiProfile();
+    }
+  }
 
-    final String? secureRss = await _secureStorage.read(key: 'rss_sources_v2');
-    final String? rssString = secureRss ?? prefs.getString('rss_sources');
-    if (rssString != null) {
-      final List<dynamic> decoded = jsonDecode(rssString);
-      _rssSources = decoded
-          .map((dynamic item) => Map<String, String>.from(item as Map))
-          .toList();
-    } else {
-      _rssSources = <Map<String, String>>[
-        <String, String>{
+  Future<void> _restoreRss(SharedPreferences prefs) async {
+    final secure = await _secureStorage.read(key: 'rss_sources_v2');
+    final raw = secure ?? prefs.getString('rss_sources');
+    if (raw == null) {
+      _rssSources = [
+        {
           'name': '动漫花园 (DMHY)',
           'url': 'https://share.dmhy.org/topics/rss/rss.xml?keyword={keyword}',
         },
-        <String, String>{
+        {
           'name': '蜜柑计划 (Mikan)',
           'url': 'https://mikanani.me/RSS/Search?searchstr={keyword}',
         },
       ];
+      return;
     }
-    if (secureRss == null && rssString != null) {
-      await _secureStorage.write(
-        key: 'rss_sources_v2',
-        value: jsonEncode(_rssSources),
-      );
-      await prefs.remove('rss_sources');
-    } else if (secureRss != null) {
-      await prefs.remove('rss_sources');
+    try {
+      final rows = jsonDecode(raw) as List;
+      final valid = <Map<String, String>>[];
+      for (final row in rows) {
+        try {
+          final source = Map<String, String>.from(row as Map);
+          final url = Uri.tryParse(source['url'] ?? '');
+          if (url == null ||
+              url.host.isEmpty ||
+              !['https', 'http'].contains(url.scheme) ||
+              (source['name'] ?? '').trim().isEmpty) {
+            throw const FormatException();
+          }
+          valid.add(source);
+        } catch (_) {
+          _unreadableRss = raw;
+        }
+      }
+      _rssSources = valid;
+    } catch (_) {
+      _unreadableRss = raw;
     }
-
-    if (_shouldRefreshBangumiToken()) {
-      await ensureBangumiAccessToken(forceRefresh: true);
+    if (_unreadableRss != null) return;
+    if (secure == null) {
+      await _secureStorage.write(key: 'rss_sources_v2', value: raw);
     }
-    if (_bgmToken.trim().isNotEmpty &&
-        (_bgmNickname.trim().isEmpty || _bgmAvatarUrl.trim().isEmpty)) {
-      await refreshBangumiProfile(silent: true);
-    }
-
-    _isLoaded = true;
-    notifyListeners();
+    if (prefs.containsKey('rss_sources')) await prefs.remove('rss_sources');
   }
 
   Future<void> updateAccount(String acc, String token) async {
+    _invalidateAuth();
     _bgmAcc = acc.trim();
     _bgmToken = token.trim();
-
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setString('bgm_acc', _bgmAcc);
-    // Token stored ONLY in encrypted secure storage.
-    await _secureStorage.write(key: 'bgm_token', value: _bgmToken);
-    // Purge any legacy plain‑text token.
-    await prefs.remove('bgm_token');
-
-    notifyListeners();
+    _bgmNickname = _bgmAvatarUrl = _bgmBio = _bgmGatewaySessionId = '';
+    _bgmTokenExpiresAt = null;
+    await _saveAuthorization();
   }
 
   Future<void> updateBangumiAuthGateway(String gatewayUrl) async {
-    _bgmAuthGatewayUrl = _normalizeBangumiAuthGatewayUrl(gatewayUrl);
-    BangumiGatewayConfig.configure(_bgmAuthGatewayUrl);
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setString('bgm_auth_gateway_url', _bgmAuthGatewayUrl);
+    final url = _normalizeBangumiAuthGatewayUrl(gatewayUrl);
+    if (url == bgmAuthGatewayUrl) return;
+    _invalidateAuth();
+    _bgmGatewaySessionId = '';
+    _bgmAuthGatewayUrl = url;
+    BangumiGatewayConfig.configure(url);
+    await _queueAuthWrite(() async {
+      await _secureStorage.delete(key: 'bgm_gateway_session_id');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('bgm_auth_gateway_url', url);
+    });
     notifyListeners();
   }
 
@@ -319,59 +423,79 @@ class SettingsProvider with ChangeNotifier {
     BangumiGatewaySession session, {
     String? gatewayUrl,
   }) async {
-    _bgmGatewaySessionId = session.sessionId.trim();
-    _bgmToken = session.accessToken.trim();
-    _bgmTokenExpiresAt = session.expiresAt;
+    _invalidateAuth();
     if (gatewayUrl != null && gatewayUrl.trim().isNotEmpty) {
       _bgmAuthGatewayUrl = _normalizeBangumiAuthGatewayUrl(gatewayUrl);
     }
+    BangumiGatewayConfig.configure(_bgmAuthGatewayUrl);
+    _bgmAcc = session.profile.username;
+    await _acceptSession(session);
+  }
 
-    await _applyBangumiProfile(
-      session.profile,
-      accessToken: session.accessToken,
-      expiresAt: session.expiresAt,
-      sessionId: session.sessionId,
-    );
+  Future<void> _acceptSession(BangumiGatewaySession session) {
+    _bgmGatewaySessionId = session.sessionId.trim();
+    _bgmToken = session.accessToken.trim();
+    _bgmTokenExpiresAt = session.expiresAt;
+    return _applyBangumiProfile(session.profile);
   }
 
   Future<BangumiUserProfile?> refreshBangumiProfile({
     bool silent = false,
   }) async {
-    final String token = _bgmToken.trim();
-    if (token.isEmpty) {
-      return null;
-    }
-
+    final generation = _authGeneration;
+    final token = _bgmToken;
+    if (token.isEmpty) return null;
+    bool current() => generation == _authGeneration && token == _bgmToken;
     try {
-      final BangumiUserProfile profile = await BangumiOAuthService()
-          .fetchCurrentUserProfile(token);
+      final profile = await _loadProfile(token);
+      if (!current()) return null;
       await _applyBangumiProfile(profile, notify: !silent);
-      return profile;
+      return current() ? profile : null;
     } catch (_) {
-      if (!silent) {
-        notifyListeners();
-      }
+      if (!silent && current()) notifyListeners();
       return null;
     }
   }
 
-  Future<bool> ensureBangumiAccessToken({bool forceRefresh = false}) async {
-    if (_bgmToken.trim().isEmpty) {
-      return false;
-    }
-    if (!forceRefresh && !_shouldRefreshBangumiToken()) {
-      return true;
-    }
-    if (!hasBangumiGatewaySession) {
-      return false;
-    }
+  Future<String?> refreshRejectedBangumiToken(String authorization) async {
+    final generation = _authGeneration;
+    if (_bgmToken.isEmpty || authorization != 'Bearer $_bgmToken') return null;
+    final refreshed = await ensureBangumiAccessToken(forceRefresh: true);
+    return refreshed && generation == _authGeneration ? _bgmToken : null;
+  }
 
+  Future<bool> ensureBangumiAccessToken({bool forceRefresh = false}) async {
+    if (_bgmToken.isEmpty) return false;
+    if (_refreshing != null) return _refreshing!;
+    if (!forceRefresh && !_shouldRefreshBangumiToken()) return true;
+    if (!hasBangumiGatewaySession) return false;
+    final generation = _authGeneration;
+    return _refreshing = _refreshSession(generation).whenComplete(() {
+      if (generation == _authGeneration) _refreshing = null;
+    });
+  }
+
+  Future<bool> _refreshSession(int generation) async {
+    final gateway = bgmAuthGatewayUrl;
+    final id = _bgmGatewaySessionId;
+    final account = _bgmAcc;
+    final token = _bgmToken;
     try {
-      final BangumiGatewaySession session = await BangumiAuthGatewayService(
-        baseUrl: bgmAuthGatewayUrl,
-      ).refreshSession(_bgmGatewaySessionId);
-      await bindBangumiGatewaySession(session);
-      return true;
+      final session = await _gatewayFor(gateway).refreshSession(id);
+      if (generation != _authGeneration ||
+          gateway != bgmAuthGatewayUrl ||
+          id != _bgmGatewaySessionId ||
+          account != _bgmAcc ||
+          token != _bgmToken ||
+          session.sessionId != id ||
+          session.accessToken.trim().isEmpty ||
+          (account.isNotEmpty &&
+              session.profile.username.isNotEmpty &&
+              session.profile.username != account)) {
+        return false;
+      }
+      await _acceptSession(session);
+      return generation == _authGeneration;
     } catch (_) {
       return false;
     }
@@ -382,6 +506,7 @@ class SettingsProvider with ChangeNotifier {
   }) async {
     final String gatewayUrl = bgmAuthGatewayUrl;
     final String sessionId = _bgmGatewaySessionId;
+    _invalidateAuth();
 
     _bgmAcc = '';
     _bgmToken = '';
@@ -395,27 +520,41 @@ class SettingsProvider with ChangeNotifier {
     }
     BangumiGatewayConfig.configure(_bgmAuthGatewayUrl);
 
-    if (gatewayUrl.trim().isNotEmpty && sessionId.trim().isNotEmpty) {
+    final url = _bgmAuthGatewayUrl;
+    final cleared = _queueAuthWrite(() async {
+      await Future.wait([
+        for (final key in [
+          'bgm_token',
+          'bgm_gateway_session_id',
+          'bgm_refresh_token',
+          'bgm_oauth_client_secret',
+        ])
+          _secureStorage.delete(key: key),
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in [
+        'bgm_token',
+        'bgm_acc',
+        'bgm_token_expires_at',
+        'bgm_nickname',
+        'bgm_avatar_url',
+        'bgm_bio',
+      ]) {
+        await prefs.remove(key);
+      }
+      if (!keepGatewayConfig) {
+        await prefs.setString('bgm_auth_gateway_url', url);
+      }
+    });
+    notifyListeners();
+    await cleared;
+    if (gatewayUrl.isNotEmpty && sessionId.isNotEmpty) {
       try {
-        await BangumiAuthGatewayService(baseUrl: gatewayUrl).logout(sessionId);
+        await _gatewayFor(
+          gatewayUrl,
+        ).logout(sessionId).timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
-
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.remove('bgm_acc');
-    await prefs.remove('bgm_token_expires_at');
-    await prefs.remove('bgm_nickname');
-    await prefs.remove('bgm_avatar_url');
-    await prefs.remove('bgm_bio');
-    if (!keepGatewayConfig) {
-      await prefs.setString('bgm_auth_gateway_url', _bgmAuthGatewayUrl);
-    }
-    await _secureStorage.delete(key: 'bgm_token');
-    await _secureStorage.delete(key: 'bgm_gateway_session_id');
-    await _secureStorage.delete(key: 'bgm_refresh_token');
-    await _secureStorage.delete(key: 'bgm_oauth_client_secret');
-
-    notifyListeners();
   }
 
   Future<void> updateDandanplayCredentials(
@@ -521,11 +660,11 @@ class SettingsProvider with ChangeNotifier {
     }
 
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('playback_resume_behavior', _resumePlaybackBehavior);
     await prefs.setBool(
       'playback_enable_picture_in_picture',
       _enablePictureInPicture,
     );
-    await prefs.setString('playback_resume_behavior', _resumePlaybackBehavior);
     await prefs.setBool(
       'playback_auto_play_next_episode',
       _autoPlayNextEpisode,
@@ -572,7 +711,15 @@ class SettingsProvider with ChangeNotifier {
   }
 
   Future<void> _saveRssSources(List<Map<String, String>> next) async {
+    if (_rssReadFailed) throw StateError('订阅配置暂不可读，请稍后重试。');
+    if (_unreadableRss != null) {
+      await _secureStorage.write(
+        key: 'rss_recovery_${DateTime.now().microsecondsSinceEpoch}',
+        value: _unreadableRss,
+      );
+    }
     await _secureStorage.write(key: 'rss_sources_v2', value: jsonEncode(next));
+    _unreadableRss = null;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.remove('rss_sources');
     _rssSources = next;
@@ -602,45 +749,42 @@ class SettingsProvider with ChangeNotifier {
 
   Future<void> _applyBangumiProfile(
     BangumiUserProfile profile, {
-    String? accessToken,
-    DateTime? expiresAt,
-    String? sessionId,
     bool notify = true,
-  }) async {
-    _bgmAcc = profile.username.isNotEmpty ? profile.username : _bgmAcc;
+  }) {
+    if (profile.username.isNotEmpty) _bgmAcc = profile.username;
     _bgmNickname = profile.nickname;
     _bgmAvatarUrl = profile.avatarUrl;
     _bgmBio = profile.sign;
-    if (accessToken != null) {
-      _bgmToken = accessToken.trim();
-    }
-    if (expiresAt != null) {
-      _bgmTokenExpiresAt = expiresAt;
-    }
-    if (sessionId != null && sessionId.trim().isNotEmpty) {
-      _bgmGatewaySessionId = sessionId.trim();
-    }
-    BangumiGatewayConfig.configure(_bgmAuthGatewayUrl);
+    return _saveAuthorization(notify: notify);
+  }
 
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setString('bgm_acc', _bgmAcc);
-    await prefs.setString('bgm_nickname', _bgmNickname);
-    await prefs.setString('bgm_avatar_url', _bgmAvatarUrl);
-    await prefs.setString('bgm_bio', _bgmBio);
-    await prefs.setString(
-      'bgm_token_expires_at',
-      _bgmTokenExpiresAt?.toIso8601String() ?? '',
-    );
-    await prefs.setString('bgm_auth_gateway_url', _bgmAuthGatewayUrl);
-    await _secureStorage.write(key: 'bgm_token', value: _bgmToken);
-    await _secureStorage.write(
-      key: 'bgm_gateway_session_id',
-      value: _bgmGatewaySessionId,
-    );
-
-    if (notify) {
-      notifyListeners();
-    }
+  Future<void> _saveAuthorization({bool notify = true}) async {
+    final generation = _authGeneration;
+    final token = _bgmToken;
+    final id = _bgmGatewaySessionId;
+    final values = {
+      'bgm_acc': _bgmAcc,
+      'bgm_nickname': _bgmNickname,
+      'bgm_avatar_url': _bgmAvatarUrl,
+      'bgm_bio': _bgmBio,
+      'bgm_token_expires_at': _bgmTokenExpiresAt?.toIso8601String() ?? '',
+      'bgm_auth_gateway_url': bgmAuthGatewayUrl,
+    };
+    await _queueAuthWrite(() async {
+      if (generation != _authGeneration) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('bgm_token');
+      for (final entry in values.entries) {
+        await prefs.setString(entry.key, entry.value);
+      }
+      if (generation != _authGeneration) return;
+      await _secureStorage.write(key: 'bgm_token', value: token);
+      await _secureStorage.write(
+        key: 'bgm_gateway_session_id',
+        value: id.isEmpty ? null : id,
+      );
+    });
+    if (notify && generation == _authGeneration) notifyListeners();
   }
 
   bool _shouldRefreshBangumiToken() {

@@ -10,6 +10,7 @@ import '../utils/task_title_parser.dart';
 import '../models/rss_resource.dart';
 import '../services/rss_feed_service.dart';
 import '../services/public_search_cache.dart';
+import '../services/public_resource_routes.dart';
 import 'dio_client.dart';
 
 class MagnetApi {
@@ -187,8 +188,16 @@ class MagnetApi {
     );
     final RssFeedSnapshot feed;
     if (publicSearch && feedService == null) {
-      final bytes = await _requestFeedBytes(
-        _buildCandidateFeedUrls(requestUrl),
+      final urls = _buildCandidateFeedUrls(requestUrl);
+      bool direct(String url) => const {
+        'mikanani.me',
+        'mikanime.tv',
+        'share.dmhy.org',
+      }.contains(Uri.parse(url).host);
+      final bytes = await PublicResourceRoutes.directFirst<Uint8List>(
+        direct: urls.where(direct).toList(),
+        proxies: urls.where((u) => !direct(u)).toList(),
+        request: _requestFeedBytes,
       );
       if (bytes == null) throw StateError('搜索源暂不可用');
       feed = RssFeedService.parse(utf8.decode(bytes), Uri.parse(requestUrl));
@@ -343,6 +352,7 @@ class MagnetApi {
         cancelToken: cancel,
         options: Options(
           responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
           receiveTimeout: const Duration(seconds: 15),
           sendTimeout: const Duration(seconds: 10),
         ),

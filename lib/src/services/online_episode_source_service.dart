@@ -12,6 +12,7 @@ import '../models/online_episode_source.dart';
 import '../utils/task_title_parser.dart';
 import 'bilibili_video_service.dart';
 import 'media_reachability_probe.dart';
+import 'resource_requests.dart';
 import '../repositories/bilibili_episode_mapping_repository.dart';
 
 class OnlineEpisodeSourceService {
@@ -81,11 +82,7 @@ class OnlineEpisodeSourceService {
     final List<OnlineEpisodeSourceResult>? cachedResults = _readCachedResults(
       cacheKey,
     );
-    if (cachedResults != null) {
-      for (final OnlineEpisodeSourceResult result in cachedResults) {
-        _mergeResult(deduplicated, result);
-      }
-    }
+    final requests = ResourceRequests(_dio);
     int nextAdapterIndex = 0;
     int activeAdapters = 0;
     int completedAdapters = 0;
@@ -99,7 +96,6 @@ class OnlineEpisodeSourceService {
       final List<OnlineEpisodeSourceResult> results = _sortedResults(
         deduplicated,
       );
-      _writeCachedResults(cacheKey, results);
       controller.add(results);
     }
 
@@ -108,8 +104,11 @@ class OnlineEpisodeSourceService {
         return;
       }
       cancelled = true;
+      requests.cancel();
       deadlineTimer?.cancel();
       if (deduplicated.isEmpty) {
+        _resultCache.remove(cacheKey);
+        _resultCacheTime.remove(cacheKey);
         controller.add(const <OnlineEpisodeSourceResult>[]);
       } else {
         _writeCachedResults(cacheKey, _sortedResults(deduplicated));
@@ -147,17 +146,7 @@ class OnlineEpisodeSourceService {
     }
 
     void maybeClose() {
-      if (completedAdapters < adapters.length ||
-          cancelled ||
-          controller.isClosed) {
-        return;
-      }
-      if (deduplicated.isEmpty) {
-        controller.add(const <OnlineEpisodeSourceResult>[]);
-      }
-      _writeCachedResults(cacheKey, _sortedResults(deduplicated));
-      deadlineTimer?.cancel();
-      unawaited(controller.close());
+      if (completedAdapters >= adapters.length) closeWithCurrentResults();
     }
 
     void launchNextAdapters() {
@@ -170,8 +159,9 @@ class OnlineEpisodeSourceService {
         nextAdapterIndex += 1;
         activeAdapters += 1;
         unawaited(
-          _searchAdapter(adapter, query, subjectNames)
+          _searchAdapter(adapter, query, subjectNames, requests)
               .then((List<OnlineEpisodeSourceResult> batch) {
+                if (cancelled) return;
                 bool changed = false;
                 for (final OnlineEpisodeSourceResult result in batch) {
                   changed = _mergeResult(deduplicated, result) || changed;
@@ -201,7 +191,7 @@ class OnlineEpisodeSourceService {
         adapters = await _DirectSiteAdapter.loadAllKnownDefaults();
       } catch (error) {
         debugPrint(
-          '[OnlineEpisodeSourceService] Source initialization failed: $error',
+          '[OnlineEpisodeSourceService] Source initialization failed: ${error.runtimeType}',
         );
         adapters = _DirectSiteAdapter.allKnownDefaults;
       }
@@ -215,7 +205,9 @@ class OnlineEpisodeSourceService {
         return;
       }
       if (cachedResults != null && cachedResults.isNotEmpty) {
-        controller.add(_sortedResults(deduplicated));
+        controller.add([
+          for (final result in cachedResults) result.pendingVerification(),
+        ]);
       }
       deadlineTimer = Timer(_searchDeadline, closeWithCurrentResults);
       launchNextAdapters();
@@ -227,6 +219,7 @@ class OnlineEpisodeSourceService {
       },
       onCancel: () {
         cancelled = true;
+        requests.cancel();
         deadlineTimer?.cancel();
       },
     );
@@ -287,16 +280,19 @@ class OnlineEpisodeSourceService {
     _OnlineSourceAdapter adapter,
     OnlineEpisodeQuery query,
     List<String> subjectNames,
+    ResourceRequests requests,
   ) async {
     try {
-      return await adapter
-          .search(_dio, query, subjectNames)
-          .timeout(
-            _adapterTimeout,
-            onTimeout: () => <OnlineEpisodeSourceResult>[],
-          );
+      return await requests.within(
+        _adapterTimeout,
+        (scope) => adapter.search(scope, query, subjectNames),
+      );
     } catch (error) {
-      debugPrint('[OnlineEpisodeSource] ${adapter.name} failed: $error');
+      if (!requests.cancelled) {
+        debugPrint(
+          '[OnlineEpisodeSource] ${adapter.name} failed: ${error.runtimeType}',
+        );
+      }
       return <OnlineEpisodeSourceResult>[];
     }
   }
@@ -367,7 +363,7 @@ class _BilibiliUgcAdapter extends _OnlineSourceAdapter {
   Duration get mediaReachTimeout => const Duration(seconds: 8);
   @override
   Future<List<OnlineEpisodeSourceResult>> search(
-    Dio dio,
+    ResourceRequests dio,
     OnlineEpisodeQuery query,
     List<String> subjectNames,
   ) async {
@@ -393,7 +389,10 @@ class _BilibiliUgcAdapter extends _OnlineSourceAdapter {
       // A local cache failure must not prevent a fresh search.
     }
     try {
-      final page = await BilibiliVideoService(dio: dio).searchVideos(keyword);
+      final page = await BilibiliVideoService(
+        dio: dio.dio,
+        requests: dio,
+      ).searchVideos(keyword);
       for (final hit in page.videos.take(5)) {
         candidates.putIfAbsent(
           hit.bvid,
@@ -421,7 +420,7 @@ abstract class _OnlineSourceAdapter {
   Duration get mediaReachTimeout;
 
   Future<List<OnlineEpisodeSourceResult>> search(
-    Dio dio,
+    ResourceRequests dio,
     OnlineEpisodeQuery query,
     List<String> subjectNames,
   );
@@ -429,7 +428,7 @@ abstract class _OnlineSourceAdapter {
   // ── Shared helper methods ──
 
   Future<dom.Document> _loadDocument(
-    Dio dio,
+    ResourceRequests dio,
     Uri uri, {
     String? referer,
   }) async {
@@ -437,24 +436,18 @@ abstract class _OnlineSourceAdapter {
     return parser.parse(html);
   }
 
-  Future<String> _loadText(Dio dio, Uri uri, {String? referer}) async {
+  Future<String> _loadText(
+    ResourceRequests dio,
+    Uri uri, {
+    String? referer,
+  }) async {
     final Map<String, String> headers = <String, String>{
       'Accept':
           'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'User-Agent': _OnlineSourceAdapter._browserUserAgent,
       if (referer != null && referer.isNotEmpty) 'Referer': referer,
     };
-    final Response<String> response = await dio.get<String>(
-      uri.toString(),
-      options: Options(
-        responseType: ResponseType.plain,
-        followRedirects: true,
-        sendTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 8),
-        headers: headers,
-      ),
-    );
-    return response.data ?? '';
+    return dio.text(uri.toString(), headers: headers);
   }
 
   static const String _browserUserAgent =
@@ -576,7 +569,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
       return _jsonMacCmsCache ??= _parseJsonAsset();
     } catch (error) {
       debugPrint(
-        '[OnlineEpisodeSourceService] Failed to load JSON sources: $error',
+        '[OnlineEpisodeSourceService] Failed to load JSON sources: ${error.runtimeType}',
       );
       return <_OnlineSourceAdapter>[];
     }
@@ -623,7 +616,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
       );
     } catch (error) {
       debugPrint(
-        '[OnlineEpisodeSourceService] Local sources unavailable: $error',
+        '[OnlineEpisodeSourceService] Local sources unavailable: ${error.runtimeType}',
       );
       try {
         final String json = await _fetchRemoteSources();
@@ -667,7 +660,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
       );
     } catch (error) {
       debugPrint(
-        '[OnlineEpisodeSourceService] Remote sources unavailable: $error',
+        '[OnlineEpisodeSourceService] Remote sources unavailable: ${error.runtimeType}',
       );
     }
   }
@@ -676,24 +669,15 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
       'https://auth.congutsun.com/sources.json';
 
   static Future<String> _fetchRemoteSources() async {
-    final Response<dynamic> response = await DioClient().dio.get<dynamic>(
-      _remoteSourcesUrl,
-    );
-    if (response.statusCode == 200) {
-      final dynamic data = response.data;
-      if (data is Map<String, dynamic>) {
-        // Remote format: { version, updatedAt, sources: [...] }
-        final List<dynamic>? sources = data['sources'] as List<dynamic>?;
-        if (sources != null) {
-          return jsonEncode(sources);
-        }
-      } else if (data is List) {
-        return jsonEncode(data);
-      } else if (data is String) {
-        return data;
-      }
+    final text = await ResourceRequests(
+      DioClient().dio,
+    ).text(_remoteSourcesUrl);
+    final data = jsonDecode(text);
+    if (data is List) return text;
+    if (data is Map && data['sources'] is List) {
+      return jsonEncode(data['sources']);
     }
-    throw Exception('Invalid remote sources response');
+    throw const FormatException('Invalid remote sources response');
   }
 
   static List<_OnlineSourceAdapter> _parseSourceJson(String json) {
@@ -831,7 +815,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
 
   @override
   Future<List<OnlineEpisodeSourceResult>> search(
-    Dio dio,
+    ResourceRequests dio,
     OnlineEpisodeQuery query,
     List<String> subjectNames,
   ) async {
@@ -845,6 +829,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
         ];
 
     for (final String subjectName in subjectNames) {
+      if (dio.cancelled) break;
       final String keyword = pathKeyword
           ? Uri.encodeComponent(_compactKeyword(subjectName))
           : Uri.encodeQueryComponent(_compactKeyword(subjectName));
@@ -877,7 +862,9 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
 
             for (
               int start = 0;
-              start < episodes.length && results.length < _maxResultsPerSite;
+              !dio.cancelled &&
+                  start < episodes.length &&
+                  results.length < _maxResultsPerSite;
               start += _episodeResolveConcurrency
             ) {
               final List<_EpisodeHit> batch = episodes
@@ -888,11 +875,14 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
                   await Future.wait(
                     batch.map((_EpisodeHit episode) async {
                       try {
-                        final _ResolvedMedia? media = await _resolveMedia(
-                          dio,
-                          episode.url,
-                          referer: subject.url,
-                        ).timeout(_mediaResolveTimeout);
+                        final _ResolvedMedia? media = await dio.within(
+                          _mediaResolveTimeout,
+                          (scope) => _resolveMedia(
+                            scope,
+                            episode.url,
+                            referer: subject.url,
+                          ),
+                        );
                         if (media == null) {
                           return null;
                         }
@@ -909,7 +899,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
                           mediaUrl: key,
                           sourceName: name,
                           snippet: media.verified
-                              ? '已验证直连视频流，${query.episodeLabel}'
+                              ? '已探测到媒体格式，${query.episodeLabel}'
                               : '已解析直连视频流，待播放器确认，${query.episodeLabel}',
                           headers: media.headers,
                           score: score,
@@ -939,7 +929,10 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
             break;
           }
         } catch (error) {
-          debugPrint('[OnlineEpisodeSource] $name path failed: $error');
+          if (dio.cancelled) return results.values.toList();
+          debugPrint(
+            '[OnlineEpisodeSource] $name path failed: ${error.runtimeType}',
+          );
         }
         if (results.length >= _maxResultsPerSite) {
           break;
@@ -1027,7 +1020,7 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
   }
 
   Future<_ResolvedMedia?> _resolveMedia(
-    Dio dio,
+    ResourceRequests dio,
     String playPageUrl, {
     String? referer,
   }) async {
@@ -1110,16 +1103,19 @@ class _DirectSiteAdapter extends _OnlineSourceAdapter {
   }
 
   Future<_ResolvedMedia?> _validatedMedia(
-    Dio dio, {
+    ResourceRequests dio, {
     required String url,
     required Map<String, String> headers,
     required int score,
   }) async {
-    final bool reachable = await probeMediaReachability(
-      dio,
-      url,
-      headers,
-      timeout: mediaReachTimeout,
+    final bool reachable = await dio.run(
+      (token) => probeMediaReachability(
+        dio.dio,
+        url,
+        headers,
+        timeout: mediaReachTimeout,
+        cancelToken: token,
+      ),
     );
     return _ResolvedMedia(
       url: url,
@@ -1407,7 +1403,7 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
 
   @override
   Future<List<OnlineEpisodeSourceResult>> search(
-    Dio dio,
+    ResourceRequests dio,
     OnlineEpisodeQuery query,
     List<String> subjectNames,
   ) async {
@@ -1415,6 +1411,7 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
         <String, OnlineEpisodeSourceResult>{};
 
     for (final String subjectName in subjectNames) {
+      if (dio.cancelled) break;
       final Uri searchUri = Uri.parse(
         '$_baseUrl/?s=${Uri.encodeQueryComponent(_compactKeyword(subjectName))}',
       );
@@ -1520,34 +1517,6 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
       }
     }
     return results.values.toList();
-  }
-
-  @override
-  Future<dom.Document> _loadDocument(
-    Dio dio,
-    Uri uri, {
-    String? referer,
-  }) async {
-    final String html = await _loadText(dio, uri, referer: referer);
-    return parser.parse(html);
-  }
-
-  @override
-  Future<String> _loadText(Dio dio, Uri uri, {String? referer}) async {
-    final Response<String> response = await dio.get<String>(
-      uri.toString(),
-      options: Options(
-        responseType: ResponseType.plain,
-        followRedirects: true,
-        headers: <String, String>{
-          'Accept':
-              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'User-Agent': _OnlineSourceAdapter._browserUserAgent,
-          if (referer != null && referer.isNotEmpty) 'Referer': referer,
-        },
-      ),
-    );
-    return response.data ?? '';
   }
 
   List<_Anime1CategoryHit> _parseCategoryHits(
@@ -1670,7 +1639,7 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
   }
 
   Future<_ResolvedMedia?> _resolvePlayMedia(
-    Dio dio,
+    ResourceRequests dio,
     String playPageUrl, {
     String? referer,
   }) async {
@@ -1687,23 +1656,19 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
     final String body = apiRequest.startsWith('{')
         ? 'd=${Uri.encodeQueryComponent(apiRequest)}'
         : 'd=$apiRequest';
-    final Response<String> response = await dio.post<String>(
+    final response = await dio.text(
       _apiUrl,
-      data: body,
-      options: Options(
-        responseType: ResponseType.plain,
-        headers: <String, String>{
-          'Accept': 'application/json, text/javascript, */*; q=0.01',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Origin': _baseUrl,
-          'Referer': playPageUrl,
-          'User-Agent': _OnlineSourceAdapter._browserUserAgent,
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-      ),
+      post: body,
+      headers: {
+        'Accept': 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Origin': _baseUrl,
+        'Referer': playPageUrl,
+        'User-Agent': _OnlineSourceAdapter._browserUserAgent,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
     );
-
-    final Object? decoded = jsonDecode(response.data ?? '{}');
+    final Object? decoded = jsonDecode(response);
     if (decoded is! Map<String, dynamic>) {
       return null;
     }
@@ -1730,11 +1695,14 @@ class _Anime1MeAdapter extends _OnlineSourceAdapter {
       'Referer': playPageUrl,
       'Origin': _baseUrl,
     };
-    final bool reachable = await probeMediaReachability(
-      dio,
-      mediaUrl,
-      mediaHeaders,
-      timeout: mediaReachTimeout,
+    final bool reachable = await dio.run(
+      (token) => probeMediaReachability(
+        dio.dio,
+        mediaUrl,
+        mediaHeaders,
+        timeout: mediaReachTimeout,
+        cancelToken: token,
+      ),
     );
     return _ResolvedMedia(
       url: mediaUrl,

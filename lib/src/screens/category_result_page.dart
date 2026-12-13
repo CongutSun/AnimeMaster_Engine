@@ -131,11 +131,14 @@ class _CategoryResultPageState extends State<CategoryResultPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 16.0),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 16.0),
                     child: Text(
                       '相关的系统归档数据：',
-                      style: TextStyle(fontSize: 14, color: Colors.grey),
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                   AnimeGrid(animeList: searchResults),
@@ -147,12 +150,16 @@ class _CategoryResultPageState extends State<CategoryResultPage> {
                   if (!hasMore &&
                       searchResults.isNotEmpty &&
                       widget.searchMode == 'tag')
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 24.0),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24.0),
                       child: Center(
                         child: Text(
                           '没有更多相关记录',
-                          style: TextStyle(color: Colors.grey),
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
@@ -174,9 +181,12 @@ class _CategoryResultPageState extends State<CategoryResultPage> {
             color: Theme.of(context).dividerColor,
           ),
           const SizedBox(height: 16),
-          const Text(
+          Text(
             '未能在当前分类下检索到相关记录',
-            style: TextStyle(color: Colors.grey, fontSize: 14),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontSize: 14,
+            ),
           ),
         ],
       ),

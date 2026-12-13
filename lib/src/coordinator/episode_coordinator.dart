@@ -13,12 +13,14 @@ class EpisodeCoordinator extends ChangeNotifier {
   EpisodeCoordinator._internal();
 
   bool _isBusy = false;
+  int _session = 0;
   PlaybackState _currentState = PlaybackState.idle;
   String _errorMessage = '';
   PlayableMedia? _currentMedia;
   List<ResolvedMediaInfo> _mediaItems = <ResolvedMediaInfo>[];
   int _currentIndex = 0;
   TorrentStreamServer? _streamServer;
+  TorrentStreamServer? get streamServer => _streamServer;
   String _subjectTitle = '';
   String _episodeHint = '';
 
@@ -41,6 +43,7 @@ class EpisodeCoordinator extends ChangeNotifier {
     }
 
     _isBusy = true;
+    final session = ++_session;
     _errorMessage = '';
     _subjectTitle = subjectTitle.trim();
     _episodeHint = episodeLabel.trim();
@@ -58,21 +61,24 @@ class EpisodeCoordinator extends ChangeNotifier {
         episodeLabel: episodeLabel,
       );
 
+      if (session != _session) return;
       await DownloadManager().addTask(
         preparedTask.taskInfo,
         preparedTask.torrentBytes,
         streamOptimized: true,
       );
 
+      if (session != _session) return;
       _mediaItems = preparedTask.mediaItems;
       _currentIndex = preparedTask.initialIndex;
-      await _openMediaAt(_currentIndex);
+      await _openMediaAt(_currentIndex, session);
     } catch (error) {
+      if (session != _session) return;
       _errorMessage = error.toString();
       _updateState(PlaybackState.error);
       debugPrint('Playback State Machine Error: $_errorMessage');
     } finally {
-      _isBusy = false;
+      if (session == _session) _isBusy = false;
     }
   }
 
@@ -85,25 +91,29 @@ class EpisodeCoordinator extends ChangeNotifier {
     }
 
     _isBusy = true;
+    final session = ++_session;
     _errorMessage = '';
 
     try {
       _updateState(PlaybackState.resolving);
       _currentIndex = index;
-      await _openMediaAt(index);
+      await _openMediaAt(index, session);
     } catch (error) {
+      if (session != _session) return;
       _errorMessage = error.toString();
       _updateState(PlaybackState.error);
       debugPrint('Episode switch failed: $_errorMessage');
     } finally {
-      _isBusy = false;
+      if (session == _session) _isBusy = false;
     }
   }
 
-  Future<void> _openMediaAt(int index) async {
+  Future<void> _openMediaAt(int index, int session) async {
+    if (session != _session) return;
     final ResolvedMediaInfo mediaInfo = _mediaItems[index];
 
-    _streamServer?.stop();
+    await _streamServer?.stop();
+    if (session != _session) return;
     _streamServer = TorrentStreamServer(
       videoFilePath: mediaInfo.filePath,
       videoSize: mediaInfo.fileSize,
@@ -111,6 +121,7 @@ class EpisodeCoordinator extends ChangeNotifier {
     );
 
     final String streamUrl = await _streamServer!.start();
+    if (session != _session) return;
     _currentMedia = PlayableMedia(
       title: mediaInfo.title,
       url: streamUrl,
@@ -125,6 +136,7 @@ class EpisodeCoordinator extends ChangeNotifier {
   }
 
   void reset() {
+    ++_session;
     _streamServer?.stop();
     _streamServer = null;
     _currentMedia = null;

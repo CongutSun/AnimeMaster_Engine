@@ -15,6 +15,9 @@ import 'package:path/path.dart' as p;
 import '../utils/task_title_parser.dart';
 import '../utils/torrent_cache_fetcher.dart';
 import '../services/torrent_metadata_service.dart';
+import '../services/torrent_policy.dart';
+import '../services/resource_requests.dart';
+import '../services/public_resource_routes.dart';
 
 class ResolvedMediaInfo {
   final String title;
@@ -111,13 +114,13 @@ class TorrentMediaResolver {
         if (route != optimizedSource) onStage?.call('正在尝试备用入口…');
         final bytes = await _loadTorrentBytes(route, cancelToken, onStage);
         final result = await Torrent.parseFromBytes(bytes);
-        if (expected.isNotEmpty &&
-            result.infoHash.toUpperCase() != expected.toUpperCase()) {
-          throw const FormatException('种子文件与资源哈希不一致');
-        }
+        TorrentPolicy.requirePublic(result);
+        TorrentPolicy.checkHash(result, expected);
         accepted = bytes;
         parsed = result;
         break;
+      } on PrivateTorrentException {
+        rethrow;
       } catch (error) {
         lastError = error;
       }
@@ -232,9 +235,7 @@ class TorrentMediaResolver {
     ValueChanged<String>? onStage,
   ) async {
     if (source.toLowerCase().startsWith('http')) {
-      final bytes = await _fetchTorrentFromUrl(source, cancelToken);
-      await Torrent.parseFromBytes(bytes);
-      return bytes;
+      return _fetchTorrentFromUrl(source, cancelToken);
     }
 
     String hash = TorrentCacheFetcher.extractHash(source);
@@ -256,6 +257,7 @@ class TorrentMediaResolver {
       }
     }
 
+    onStage?.call('正在通过公共缓存查询磁链哈希…');
     final Uint8List? fetchedBytes =
         await TorrentCacheFetcher.fetchFromHttpCache(
           source,
@@ -263,7 +265,7 @@ class TorrentMediaResolver {
         );
     if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     if (fetchedBytes != null) return fetchedBytes;
-    onStage?.call('正在连接种子节点获取文件信息，最长约 60 秒…');
+    onStage?.call('正在通过公共 Tracker 和 DHT 查找元数据，最长约 60 秒…');
     return TorrentMetadataService().fetch(
       source,
       hash,
@@ -272,9 +274,7 @@ class TorrentMediaResolver {
   }
 
   Future<Uint8List?> _readCachedTorrentBytes(String hash) async {
-    final Directory persistentDir = await AppStoragePaths.torrentTaskDirectory(
-      hash,
-    );
+    final Directory persistentDir = await directoryFor(hash);
     final List<File> candidates = <File>[
       File('${persistentDir.path}${Platform.pathSeparator}meta.torrent'),
       File(
@@ -304,6 +304,11 @@ class TorrentMediaResolver {
     Object? lastError;
 
     for (final String candidateUrl in candidateUrls) {
+      if (candidateUrl != url &&
+          !_isPublicTorrentUrl(candidateUrl) &&
+          !await PublicResourceRoutes.enabled) {
+        continue;
+      }
       try {
         if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
         final bytes = await _fetchTorrentCandidate(candidateUrl, cancelToken);
@@ -326,29 +331,16 @@ class TorrentMediaResolver {
     CancelToken? cancelToken,
   ) async {
     try {
-      final Response<dynamic> response = await _client.get<dynamic>(
+      final bytes = await ResourceRequests(_client).bytes(
         url,
+        limit: ResourceRequests.torrentLimit,
         cancelToken: cancelToken,
-        options: Options(
-          responseType: ResponseType.bytes,
-          followRedirects: _isPublicTorrentUrl(url),
-          receiveTimeout: const Duration(seconds: 30),
-          sendTimeout: const Duration(seconds: 15),
-          headers: const <String, String>{
-            'Accept': 'application/x-bittorrent,application/octet-stream,*/*',
-          },
-        ),
+        followRedirects: _isPublicTorrentUrl(url),
+        timeout: const Duration(seconds: 30),
+        headers: const {
+          'Accept': 'application/x-bittorrent,application/octet-stream,*/*',
+        },
       );
-
-      final int? statusCode = response.statusCode;
-      if (statusCode == null || statusCode < 200 || statusCode >= 300) {
-        throw Exception('HTTP 种子下载失败，状态码：$statusCode');
-      }
-
-      final dynamic data = response.data;
-      final Uint8List bytes = data is Uint8List
-          ? data
-          : Uint8List.fromList(List<int>.from(data as List));
 
       if (bytes.isEmpty) {
         throw Exception('HTTP 种子内容为空。');

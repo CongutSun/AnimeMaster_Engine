@@ -18,6 +18,7 @@ import '../config/app_release.dart';
 import 'bilibili_login_page.dart';
 import 'rss_inbox_page.dart';
 import '../providers/settings_provider.dart';
+import '../utils/app_strings.dart';
 import '../services/app_update_service.dart';
 import '../services/bangumi_auth_gateway_service.dart';
 import '../services/bangumi_oauth_service.dart';
@@ -154,7 +155,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 _ThemeModeOption(
                   icon: Icons.replay_rounded,
                   title: '始终从头播放',
-                  subtitle: '每次打开视频都从头开始，不记忆进度',
+                  subtitle: AppStrings.resumeNeverDesc,
                   selected: resumePlaybackBehavior == 'never',
                   onTap: () => Navigator.pop(sheetContext, 'never'),
                 ),
@@ -277,6 +278,7 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
 
+    final generation = provider.authGeneration;
     setState(() {
       isAuthorizingBangumi = true;
     });
@@ -309,12 +311,10 @@ class _SettingsPageState extends State<SettingsPage> {
       }
 
       final session = await gateway.fetchSession(sessionId, proof: proof);
+      if (!mounted || provider.authGeneration != generation) return;
       await provider.bindBangumiGatewaySession(session, gatewayUrl: gatewayUrl);
+      if (!mounted || provider.bgmGatewaySessionId != session.sessionId) return;
       _syncControllers(provider);
-
-      if (!mounted) {
-        return;
-      }
       AppFeedback.show(
         context,
         SnackBar(
@@ -364,12 +364,16 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _clearBangumiAuthorization() async {
-    await context.read<SettingsProvider>().clearBangumiAuthorization();
+    final provider = context.read<SettingsProvider>();
+    await provider.clearBangumiAuthorization();
 
-    if (!mounted) {
+    if (!mounted || provider.hasBangumiToken) {
       return;
     }
-    AppFeedback.show(context, const SnackBar(content: Text('Bangumi 授权已清除。')));
+    AppFeedback.show(
+      context,
+      const SnackBar(content: Text('已清除本机 Bangumi 授权。')),
+    );
   }
 
   @override
@@ -457,10 +461,30 @@ class _SettingsPageState extends State<SettingsPage> {
             listenable: downloads,
             builder: (_, _) => SwitchListTile(
               title: const Text('空闲时做种'),
-              subtitle: const Text('仅适用于 BT 下载'),
+              subtitle: const Text('BT 下载时会向其他节点上传分片。完成后仅在没有下载、B站缓存或播放器打开时分享。'),
               value: downloads.seedingEnabled,
               onChanged: (v) => _write(downloads.setSeedingEnabled(v)),
             ),
+          ),
+          if (Platform.isAndroid)
+            ListenableBuilder(
+              listenable: downloads,
+              builder: (_, _) => SwitchListTile(
+                title: const Text('仅在非计费网络做种'),
+                subtitle: const Text('由 Android 判断网络费用。无法确认时暂停做种。'),
+                value: downloads.unmeteredOnly,
+                onChanged: downloads.seedingEnabled
+                    ? (v) => _write(downloads.setUnmeteredOnly(v))
+                    : null,
+              ),
+            ),
+          SwitchListTile(
+            title: const Text('直连失败时使用资源代理'),
+            subtitle: const Text(
+              '仅对公开资源启用。备用代理可能收到搜索词、资源地址或种子哈希，包括 AnimeMaster 网关、CodeTabs 和 AllOrigins。',
+            ),
+            value: provider.allowResourceProxy,
+            onChanged: (v) => _write(provider.setResourceProxy(v)),
           ),
           if (Platform.isAndroid)
             const ListTile(
@@ -506,6 +530,12 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
+          if (provider.rssRecoveryNeeded)
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('部分订阅配置无法读取'),
+              subtitle: Text('已保留原始配置，其他可用订阅仍可使用。'),
+            ),
           _buildRssCard(provider),
           ListTile(
             title: const Text('订阅收件箱'),

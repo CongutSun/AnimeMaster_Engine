@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'cache_episode_file.dart';
 
+enum TorrentIssue { none, metadata, media, private, damagedIndex }
+
 class DownloadTaskInfo {
   final String hash;
   final String title;
@@ -16,6 +18,8 @@ class DownloadTaskInfo {
   final List<CacheEpisodeFile> files;
   bool isCompleted;
   bool isPaused;
+  final TorrentIssue issue;
+  bool get needsRepair => !isCompleted && issue != TorrentIssue.none;
 
   DownloadTaskInfo({
     required this.hash,
@@ -32,6 +36,7 @@ class DownloadTaskInfo {
     this.bangumiEpisodeId = 0,
     this.isCompleted = false,
     this.isPaused = false,
+    this.issue = TorrentIssue.none,
   });
 
   factory DownloadTaskInfo.fromJson(Map<String, dynamic> json) {
@@ -112,13 +117,17 @@ class DownloadTaskInfo {
   DownloadTaskInfo forFile(CacheEpisodeFile f, {bool single = false}) =>
       copyWith(
         files: single ? [f] : files,
+        isCompleted: isCompleted || f.state == CacheFileState.available,
         targetPath: f.path,
         targetSize: f.size > 0 || targetPath != f.path ? f.size : targetSize,
         episodeLabel: f.label,
         bangumiEpisodeId: f.episodeId,
       );
   Iterable<DownloadTaskInfo> get playableFiles =>
-      files.isEmpty ? [this] : files.map((file) => forFile(file, single: true));
+      (files.isEmpty
+              ? [this]
+              : files.map((file) => forFile(file, single: true)))
+          .where((item) => !item.needsRepair);
   DownloadTaskInfo copyWith({
     List<CacheEpisodeFile>? files,
     String? hash,
@@ -134,6 +143,7 @@ class DownloadTaskInfo {
     int? bangumiEpisodeId,
     bool? isCompleted,
     bool? isPaused,
+    TorrentIssue? issue,
   }) {
     return DownloadTaskInfo(
       files: files ?? this.files,
@@ -150,6 +160,7 @@ class DownloadTaskInfo {
       bangumiEpisodeId: bangumiEpisodeId ?? this.bangumiEpisodeId,
       isCompleted: isCompleted ?? this.isCompleted,
       isPaused: isPaused ?? this.isPaused,
+      issue: issue ?? this.issue,
     );
   }
 }

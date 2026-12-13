@@ -703,6 +703,9 @@ class _DetailPageState extends State<DetailPage>
 
   @override
   Widget build(BuildContext context) {
+    final remember = context.select<SettingsProvider, bool>(
+      (s) => s.remembersPlayback,
+    );
     final originalName = detailData?['name']?.toString() ?? widget.initialName;
     final cnName = detailData?['name_cn']?.toString() ?? widget.initialName;
     final displayName = cnName.isEmpty ? originalName : cnName;
@@ -966,7 +969,7 @@ class _DetailPageState extends State<DetailPage>
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 52),
                         child: SubjectPlaybackActions(
-                          history: _playbackHistory,
+                          history: remember ? _playbackHistory : null,
                           episodes: _allEpisodes,
                           watchOffline: (id, path) => DownloadTaskRepository
                               .instance
@@ -1157,9 +1160,9 @@ class _DetailPageState extends State<DetailPage>
 
     if (episodesData.isEmpty) {
       return <Widget>[
-        const SliverToBoxAdapter(
+        SliverToBoxAdapter(
           child: Padding(
-            padding: EdgeInsets.all(32.0),
+            padding: const EdgeInsets.all(32.0),
             child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1167,10 +1170,15 @@ class _DetailPageState extends State<DetailPage>
                   Icon(
                     Icons.videocam_off_rounded,
                     size: 36,
-                    color: Colors.grey,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
-                  SizedBox(height: 12),
-                  Text('暂无剧集数据。', style: TextStyle(color: Colors.grey)),
+                  const SizedBox(height: 12),
+                  Text(
+                    '暂无剧集数据。',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
             ),

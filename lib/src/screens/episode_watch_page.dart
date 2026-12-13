@@ -106,7 +106,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
   String _dataSourceName = '自动选择';
   int _durationProbeSerial = 0;
   int _selectionSerial = 0;
-  bool _autoPlayOnline = false;
+  final _autoplay = OnlineAutoplay();
   Duration? _requestedPosition;
   Duration? _restoreProtectedPosition;
   DateTime? _restoreProtectionUntil;
@@ -122,6 +122,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
   @override
   void initState() {
     super.initState();
+    unawaited(DownloadManager().setPlaybackActive(this, true));
     WidgetsBinding.instance.addObserver(this);
     _player = Player(
       configuration: const PlayerConfiguration(bufferSize: 96 * 1024 * 1024),
@@ -171,6 +172,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
           if (!mounted || _isOpeningMedia || _dragPosition != null) {
             return;
           }
+          if (value > Duration.zero) _autoplay.stop();
           if (_shouldHoldRestoredPosition(value)) {
             return;
           }
@@ -221,6 +223,11 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     });
     _playerSubscriptions.add(
       _player.stream.error.listen((error) {
+        if (!_isFullscreenRouteOpen &&
+            CachedMediaPlayback.isFileOpenError(error) &&
+            _retryOnline(_activeMedia?.url)) {
+          return;
+        }
         if (_activeMedia?.isLocal == true &&
             !_isFullscreenRouteOpen &&
             CachedMediaPlayback.isFileOpenError(error)) {
@@ -235,6 +242,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
 
   @override
   void dispose() {
+    unawaited(DownloadManager().setPlaybackActive(this, false));
     try {
       unawaited(_savePlaybackProgress(force: true));
     } catch (_) {}
@@ -252,7 +260,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
 
     // ── stop streaming before native resource teardown ──
     try {
-      _cachedSession?.streamServer?.stop();
+      unawaited(_cachedSession?.streamServer?.stop());
     } catch (_) {}
 
     _progressSaveTimer?.cancel();
@@ -311,24 +319,25 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     PlaybackProgressRecord? history,
   }) async {
     final serial = ++_selectionSerial;
+    _autoplay.stop();
     ++_durationProbeSerial;
     _activeQuery = null;
-    await _savePlaybackProgress(force: true);
-    if (!mounted || serial != _selectionSerial) return;
     await _onlineSubscription?.cancel();
     if (!mounted || serial != _selectionSerial) return;
+    await _savePlaybackProgress(force: true);
+    if (!mounted || serial != _selectionSerial) return;
     _onlineSubscription = null;
-    _cachedSession?.streamServer?.stop();
+    unawaited(_cachedSession?.streamServer?.stop());
     _cachedSession = null;
     await _player.pause();
     await _player.stop();
     if (!mounted || serial != _selectionSerial) return;
 
     final OnlineEpisodeQuery query = _buildOnlineEpisodeQuery(episode);
+    if (!context.read<SettingsProvider>().remembersPlayback) history = null;
     _requestedPosition = history == null
         ? null
         : Duration(milliseconds: history.positionMs);
-    _autoPlayOnline = false;
     if (mounted) {
       setState(() {
         _episode = episode;
@@ -443,11 +452,11 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     OnlineEpisodeQuery query, {
     required bool autoPlayFirst,
   }) {
-    if (autoPlayFirst) _autoPlayOnline = true;
+    if (autoPlayFirst) _autoplay.start();
     if (_onlineSubscription != null &&
         (_isSearchingOnline || _onlineSources.isNotEmpty)) {
       _openFirstOnlineIfRequested();
-      if (autoPlayFirst && !_isSearchingOnline && _autoPlayOnline) {
+      if (autoPlayFirst && !_isSearchingOnline && _autoplay.waiting) {
         setState(() {
           _isPreparingMedia = false;
           _statusText = '请选择在线候选或重新搜索本集资源';
@@ -484,7 +493,9 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
                 _statusText =
                     _onlineSources.any((source) => source.bilibiliBvid != null)
                     ? '找到 B站候选，请选择并确认分 P。'
-                    : '未找到可播放的视频源';
+                    : _onlineSources.isEmpty
+                    ? '未找到可播放的视频源'
+                    : '请手动选择片源或重新搜索';
               }
             });
           },
@@ -505,20 +516,30 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
   }
 
   void _openFirstOnlineIfRequested() {
-    if (!_autoPlayOnline) return;
-    final playable = _onlineSources
-        .where((source) => source.canAutoPlay)
-        .toList();
-    if (playable.isEmpty) return;
-    _autoPlayOnline = false;
-    unawaited(_playOnlineSource(_selectBestOnlineSource(playable)));
+    final candidate = _autoplay.take(_onlineSources);
+    if (candidate != null) {
+      unawaited(_playOnlineSource(candidate, automatic: true));
+    }
+  }
+
+  bool _retryOnline(String? url) {
+    if (!mounted || !_autoplay.failed(url)) return false;
+    ++_durationProbeSerial;
+    setState(() {
+      _activeMedia = null;
+      _isOpeningMedia = false;
+      _isPreparingMedia = _autoplay.waiting && _isSearchingOnline;
+      _statusText = _isPreparingMedia ? '正在寻找其他可播放的片源…' : '播放失败，请手动选择其他片源';
+    });
+    _openFirstOnlineIfRequested();
+    return true;
   }
 
   void _cachedPlaybackFailed() {
     final query = _activeQuery;
     if (!mounted || query == null) return;
     ++_durationProbeSerial;
-    _cachedSession?.streamServer?.stop();
+    unawaited(_cachedSession?.streamServer?.stop());
     _cachedSession = null;
     setState(() {
       _activeTask = null;
@@ -533,7 +554,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
   Future<void> _playCachedTask(DownloadTaskInfo task) async {
     final query = _activeQuery;
     final serial = ++_durationProbeSerial;
-    _autoPlayOnline = false;
+    _autoplay.stop();
     if (mounted) {
       setState(() {
         _isPreparingMedia = true;
@@ -546,10 +567,10 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
         task,
       );
       if (!mounted || query != _activeQuery || serial != _durationProbeSerial) {
-        session.streamServer?.stop();
+        await session.streamServer?.stop();
         return;
       }
-      _cachedSession?.streamServer?.stop();
+      unawaited(_cachedSession?.streamServer?.stop());
       _cachedSession = session;
       _activeTask = task;
       await _openMedia(
@@ -564,9 +585,13 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     }
   }
 
-  Future<void> _playOnlineSource(OnlineEpisodeSourceResult source) async {
+  Future<void> _playOnlineSource(
+    OnlineEpisodeSourceResult source, {
+    bool automatic = false,
+  }) async {
     final OnlineEpisodeQuery? query = _activeQuery;
-    _autoPlayOnline = false;
+    if (!automatic) _autoplay.stop();
+    final serial = ++_durationProbeSerial;
     if (query != null && source.bilibiliBvid != null) {
       final bool wasPlaying = _player.state.playing;
       await _player.pause();
@@ -586,8 +611,10 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
       return;
     }
     await _savePlaybackProgress(force: true);
-    if (!mounted || query != _activeQuery) return;
-    _cachedSession?.streamServer?.stop();
+    if (!mounted || serial != _durationProbeSerial || query != _activeQuery) {
+      return;
+    }
+    unawaited(_cachedSession?.streamServer?.stop());
     _cachedSession = null;
     _activeTask = null;
 
@@ -672,6 +699,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
       await openPlayableMedia(_player, media, startPosition: requested);
     } catch (_) {
       if (!mounted || probeSerial != _durationProbeSerial) return;
+      if (_retryOnline(media.url)) return;
       if (_activeTask != null) {
         _cachedPlaybackFailed();
       } else {
@@ -736,6 +764,7 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     if (media == null ||
         _isFullscreenRouteOpen ||
         _isOpeningMedia ||
+        _resumePromptProgress != null ||
         _deferRestoredPositionDisplay) {
       return;
     }
@@ -1052,12 +1081,12 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
       ++_durationProbeSerial;
       unawaited(_onlineSubscription?.cancel());
       _onlineSubscription = null;
-      _autoPlayOnline = false;
+      _autoplay.stop();
       _isSearchingOnline = false;
       _onlineSourceSearchingNotifier.value = false;
     }
     if (media.url != _activeMedia?.url) {
-      _cachedSession?.streamServer?.stop();
+      unawaited(_cachedSession?.streamServer?.stop());
       _cachedSession = null;
     }
     setState(() {
@@ -1493,23 +1522,6 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
     return target > max ? max : target;
   }
 
-  OnlineEpisodeSourceResult _selectBestOnlineSource(
-    List<OnlineEpisodeSourceResult> results,
-  ) {
-    final List<OnlineEpisodeSourceResult> sorted = results.toList()
-      ..sort((OnlineEpisodeSourceResult a, OnlineEpisodeSourceResult b) {
-        if (a.verified != b.verified) {
-          return b.verified ? 1 : -1;
-        }
-        final int byScore = b.score.compareTo(a.score);
-        if (byScore != 0) {
-          return byScore;
-        }
-        return a.title.length.compareTo(b.title.length);
-      });
-    return sorted.first;
-  }
-
   int _episodeNumber(Map<String, dynamic> episode) => episodeNumber(episode);
 
   int _episodeId(Map<String, dynamic> episode) => episodeId(episode);
@@ -1647,32 +1659,39 @@ class _EpisodeWatchPageState extends State<EpisodeWatchPage>
       ),
       body: Column(
         children: <Widget>[
-          _EmbeddedEpisodePlayer(
-            controller: _controller,
-            detached: _isFullscreenRouteOpen,
-            isPreparing: _isPreparingMedia,
-            isBuffering: _isBuffering,
-            statusText: _statusText,
-            isPlaying: _isPlaying,
-            position: _dragPosition ?? _position,
-            duration: _displayDuration,
-            showControls: _showInlineControls,
-            onToggleControls: _toggleInlineControls,
-            onTogglePlay: _togglePlayPause,
-            onDoubleTap: _handleInlineDoubleTap,
-            taps: _playerTaps,
-            onSeek: _seekInlineTo,
-            onHorizontalDragStart: _handleInlineHorizontalDragStart,
-            onHorizontalDragUpdate: _handleInlineHorizontalDragUpdate,
-            onHorizontalDragEnd: _handleInlineHorizontalDragEnd,
-            onLongPressStart: _handleInlineLongPressStart,
-            onLongPressEnd: _handleInlineLongPressEnd,
-            onLongPressCancel: _handleInlineLongPressCancel,
-            onFullscreen: _openFullscreen,
-            gestureIcon: _inlineGestureIcon,
-            gestureText: _inlineGestureText,
-            gestureProgress: _inlineGestureProgress,
-            playbackPrompt: _hasPlaybackPrompt ? _buildPlaybackPrompt() : null,
+          StreamBuilder<bool>(
+            stream: _cachedSession?.streamServer?.waiting,
+            builder: (context, snapshot) => _EmbeddedEpisodePlayer(
+              controller: _controller,
+              detached: _isFullscreenRouteOpen,
+              isPreparing: _isPreparingMedia,
+              isBuffering: _isBuffering,
+              statusText: snapshot.data == true
+                  ? '等待分片校验，可换源或继续下载'
+                  : _statusText,
+              isPlaying: _isPlaying,
+              position: _dragPosition ?? _position,
+              duration: _displayDuration,
+              showControls: _showInlineControls,
+              onToggleControls: _toggleInlineControls,
+              onTogglePlay: _togglePlayPause,
+              onDoubleTap: _handleInlineDoubleTap,
+              taps: _playerTaps,
+              onSeek: _seekInlineTo,
+              onHorizontalDragStart: _handleInlineHorizontalDragStart,
+              onHorizontalDragUpdate: _handleInlineHorizontalDragUpdate,
+              onHorizontalDragEnd: _handleInlineHorizontalDragEnd,
+              onLongPressStart: _handleInlineLongPressStart,
+              onLongPressEnd: _handleInlineLongPressEnd,
+              onLongPressCancel: _handleInlineLongPressCancel,
+              onFullscreen: _openFullscreen,
+              gestureIcon: _inlineGestureIcon,
+              gestureText: _inlineGestureText,
+              gestureProgress: _inlineGestureProgress,
+              playbackPrompt: _hasPlaybackPrompt
+                  ? _buildPlaybackPrompt()
+                  : null,
+            ),
           ),
           Material(
             color: Theme.of(context).colorScheme.surface,
@@ -2491,8 +2510,13 @@ class _EpisodeCommentsView extends StatelessWidget {
             final List<Map<String, String>> comments =
                 snapshot.data ?? <Map<String, String>>[];
             if (comments.isEmpty) {
-              return const Center(
-                child: Text('暂无本集讨论', style: TextStyle(color: Colors.grey)),
+              return Center(
+                child: Text(
+                  '暂无本集讨论',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               );
             }
             return ListView.separated(

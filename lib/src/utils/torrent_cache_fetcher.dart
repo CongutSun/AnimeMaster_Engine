@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
+import '../services/resource_requests.dart';
+import '../services/public_resource_routes.dart';
 import 'package:dtorrent_parser/dtorrent_parser.dart';
 
 class TorrentCacheFetcher {
@@ -88,6 +90,19 @@ class TorrentCacheFetcher {
       'https://api.allorigins.win/raw?url=${Uri.encodeComponent(directUrl)}',
     ];
 
+    return PublicResourceRoutes.directFirst<Uint8List>(
+      direct: [directUrl],
+      proxies: requestUrls.skip(1).toList(),
+      request: (urls) => _race(urls, hash, cancelToken),
+    );
+  }
+
+  static Future<Uint8List?> _race(
+    List<String> requestUrls,
+    String hash,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     final Completer<Uint8List?> completer = Completer<Uint8List?>();
     int pendingRequests = requestUrls.length;
     bool resolved = false;
@@ -161,12 +176,11 @@ class TorrentCacheFetcher {
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final collected = <int>[];
-        await for (final chunk in response) {
-          collected.addAll(chunk);
-          if (collected.length > 4 * 1024 * 1024) return null;
-        }
-        final bytes = Uint8List.fromList(collected);
+        final bytes = await ResourceRequests.read(
+          response,
+          ResourceRequests.torrentLimit,
+          declaredLength: response.contentLength,
+        );
         if (bytes.isNotEmpty && bytes.first == 100) {
           final torrent = await Torrent.parseFromBytes(bytes);
           if (torrent.infoHash.toUpperCase() == hash) return bytes;

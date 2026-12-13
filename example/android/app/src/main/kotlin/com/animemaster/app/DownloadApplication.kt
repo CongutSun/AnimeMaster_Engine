@@ -1,6 +1,13 @@
 package com.animemaster.app
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import io.flutter.plugin.common.EventChannel
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -54,6 +61,8 @@ class DownloadApplication : Application() {
                 }
             }
         }
+        EventChannel(created.dartExecutor.binaryMessenger, "com.animemaster.app/metered")
+            .setStreamHandler(MeteredNetworkMonitor(getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager))
         created.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         return created
     }
@@ -64,5 +73,45 @@ class DownloadApplication : Application() {
 
     companion object {
         const val CHANNEL = "com.animemaster.app/background_download"
+    }
+}
+
+private class MeteredNetworkMonitor(private val connectivity: ConnectivityManager) : EventChannel.StreamHandler {
+    private val main = Handler(Looper.getMainLooper())
+    private var callback: ConnectivityManager.NetworkCallback? = null
+
+    override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
+        onCancel(null)
+        val listener = object : ConnectivityManager.NetworkCallback() {
+            fun report() {
+                main.post {
+                    if (callback === this) {
+                        sink.success(runCatching {
+                            connectivity.activeNetwork == null || connectivity.isActiveNetworkMetered
+                        }.getOrDefault(true))
+                    }
+                }
+            }
+
+            override fun onAvailable(network: Network) = report()
+            override fun onLost(network: Network) = report()
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = report()
+        }
+        callback = listener
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivity.registerDefaultNetworkCallback(listener)
+            } else {
+                connectivity.registerNetworkCallback(NetworkRequest.Builder().build(), listener)
+            }
+            listener.report()
+        } catch (_: Exception) {
+            sink.success(true)
+        }
+    }
+
+    override fun onCancel(arguments: Any?) {
+        callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        callback = null
     }
 }

@@ -1,4 +1,6 @@
 import 'package:animemaster/src/models/anime.dart';
+import 'package:animemaster/src/screens/download_center_page.dart';
+import 'package:animemaster/src/managers/download_manager.dart';
 import 'package:animemaster/src/theme/app_theme.dart';
 import 'package:animemaster/src/widgets/anime_grid.dart';
 import 'package:animemaster/src/widgets/skeleton.dart';
@@ -12,6 +14,53 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('下载空态在八种明暗配色下的实际文字对比度不低于 4.5', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final palette in AppPalette.values) {
+      for (final theme in [
+        AppTheme.light(palette: palette),
+        AppTheme.dark(palette: palette),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(320, 568),
+                textScaler: TextScaler.linear(2),
+              ),
+              child: DownloadCenterPage(manager: DownloadManager()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final message = find.text('当前没有下载任务。');
+        final text = tester.widget<RichText>(
+          find.descendant(of: message, matching: find.byType(RichText)),
+        );
+        final color = text.text.style!.color!;
+        final surface = tester
+            .widget<Material>(
+              find.ancestor(of: message, matching: find.byType(Material)).first,
+            )
+            .color!;
+        final luminance = [
+          surface.computeLuminance(),
+          Color.alphaBlend(color, surface).computeLuminance(),
+        ]..sort();
+        expect(
+          (luminance.last + .05) / (luminance.first + .05),
+          greaterThanOrEqualTo(4.5),
+          reason: palette.name,
+        );
+        expect(find.byTooltip('添加磁链或种子链接'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
   testWidgets('小屏大字可以从设置首页选择外观并看到已保存的状态', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;

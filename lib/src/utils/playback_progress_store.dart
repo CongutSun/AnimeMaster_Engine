@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/playable_media.dart';
 import '../repositories/playback_progress_repository.dart';
 import '../storage/app_database.dart';
+import 'playback_identity.dart';
 
 class PlaybackProgressSnapshot {
   final Duration position;
@@ -22,14 +23,28 @@ class PlaybackProgressStore {
   static const Duration _minimumRestorePosition = Duration(seconds: 10);
   static const Duration _minimumSavePosition = Duration(seconds: 5);
   static const Duration _endIgnoreWindow = Duration(seconds: 20);
-  static final PlaybackProgressRepository _repository =
-      PlaybackProgressRepository.instance;
+  static bool _enabled(SharedPreferences prefs) =>
+      prefs.get('playback_resume_behavior')?.toString().trim() != 'never';
 
   const PlaybackProgressStore._();
 
-  static Future<PlaybackProgressSnapshot?> load(PlayableMedia media) async {
+  static Future<PlaybackProgressSnapshot?> load(
+    PlayableMedia media, {
+    PlaybackProgressRepository? repository,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!_enabled(prefs)) return null;
+    try {
+      await _upgradeLegacyKeys(prefs);
+    } catch (_) {
+      // A failed preferences write must not block SQLite playback history.
+      _legacyMoves[prefs] = null;
+    }
+    if (!_enabled(prefs)) return null;
+    final store = repository ?? PlaybackProgressRepository.instance;
     final String key = keyFor(media);
-    final PlaybackProgressRecord? record = await _repository.loadByKey(key);
+    final PlaybackProgressRecord? record = await store.loadByKey(key);
+    if (!_enabled(prefs)) return null;
     if (record != null) {
       return snapshotFromRecord(record);
     }
@@ -37,13 +52,15 @@ class PlaybackProgressStore {
     final PlaybackProgressSnapshot? legacySnapshot = await _loadLegacySnapshot(
       key,
     );
+    if (!_enabled(prefs)) return null;
     if (legacySnapshot != null) {
-      await _repository.save(
+      await store.save(
         mediaKey: key,
         media: media,
         position: legacySnapshot.position,
         duration: legacySnapshot.duration,
       );
+      if (!_enabled(prefs)) return null;
       await _removeLegacySnapshot(key);
     }
     return legacySnapshot;
@@ -104,13 +121,15 @@ class PlaybackProgressStore {
     required Duration position,
     required Duration duration,
     bool force = false,
+    PlaybackProgressRepository? repository,
   }) async {
     if (!force && position < _minimumSavePosition) {
       return;
     }
 
     final String key = keyFor(media);
-    await _repository.save(
+    if (!_enabled(await SharedPreferences.getInstance())) return;
+    await (repository ?? PlaybackProgressRepository.instance).save(
       mediaKey: key,
       media: media,
       position: position,
@@ -118,21 +137,41 @@ class PlaybackProgressStore {
     );
   }
 
-  static String keyFor(PlayableMedia media) {
-    final String identity =
-        media.bilibili?.identity ??
-        media.bilibiliCacheIdentity ??
-        (media.bangumiEpisodeId > 0
-            ? 'bgm_ep:${media.bangumiEpisodeId}'
-            : <String>[
-                media.localFilePath,
-                media.url,
-                media.subjectTitle,
-                media.episodeLabel,
-                media.title,
-              ].where((String value) => value.trim().isNotEmpty).join('|'));
-    final String encoded = base64Url.encode(utf8.encode(identity));
-    return 'playback_progress.$encoded';
+  static String keyFor(PlayableMedia media) => PlaybackIdentity.keyFor(media);
+
+  static final _legacyMoves = Expando<Future<void>>();
+  static Future<void> _upgradeLegacyKeys(SharedPreferences prefs) =>
+      _legacyMoves[prefs] ??= _moveKeys(prefs);
+
+  static Future<void> _moveKeys(SharedPreferences prefs) async {
+    for (final name in prefs.getKeys()) {
+      if (!name.startsWith(PlaybackIdentity.prefix) ||
+          !name.endsWith('.position')) {
+        continue;
+      }
+      final old = name.substring(0, name.length - '.position'.length);
+      final key = PlaybackIdentity.upgradeKey(old);
+      if (old == key) continue;
+      final position = prefs.get(name);
+      final timestamp = prefs.get('$old.updatedAt') ?? 0;
+      final duration = prefs.get('$old.duration') ?? 0;
+      final saved = prefs.get('$key.updatedAt') ?? 0;
+      if (position is! int ||
+          timestamp is! int ||
+          duration is! int ||
+          saved is! int) {
+        continue;
+      }
+      if (!_enabled(prefs)) return;
+      if (!prefs.containsKey('$key.position') || timestamp >= saved) {
+        if (!await prefs.setInt('$key.duration', duration) ||
+            !await prefs.setInt('$key.updatedAt', timestamp) ||
+            !await prefs.setInt('$key.position', position)) {
+          continue;
+        }
+      }
+      await _removeLegacySnapshot(old);
+    }
   }
 
   static ({String bvid, int cid})? bilibiliPartForKey(String key) {

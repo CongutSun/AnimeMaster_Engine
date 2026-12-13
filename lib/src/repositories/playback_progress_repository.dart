@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 
 import '../models/playable_media.dart';
 import '../storage/app_database.dart';
+import '../utils/playback_identity.dart';
 
 class PlaybackProgressRepository {
   PlaybackProgressRepository(this._database);
@@ -49,11 +50,13 @@ class PlaybackProgressRepository {
               mediaKey: mediaKey,
               bangumiSubjectId: Value(media.bangumiSubjectId),
               bangumiEpisodeId: Value(media.bangumiEpisodeId),
-              title: Value(media.title),
-              subjectTitle: Value(media.subjectTitle),
-              episodeLabel: Value(media.episodeLabel),
-              localFilePath: Value(media.localFilePath),
-              url: Value(media.bilibili?.pageUrl ?? media.url),
+              title: Value(PlaybackIdentity.label(media.title)),
+              subjectTitle: Value(PlaybackIdentity.label(media.subjectTitle)),
+              episodeLabel: Value(PlaybackIdentity.label(media.episodeLabel)),
+              localFilePath: Value(
+                PlaybackIdentity.localPath(media.localFilePath),
+              ),
+              url: const Value(''),
               positionMs: Value(position.inMilliseconds),
               durationMs: Value(duration.inMilliseconds),
               updatedAtMs: Value(updatedAtMs),

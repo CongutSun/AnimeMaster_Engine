@@ -1,4 +1,5 @@
 import '../widgets/app_feedback.dart';
+import '../widgets/torrent_disclosure.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -28,7 +29,11 @@ class MagnetActionHelper {
     List<String> alternatives = const [],
     String expectedHash = '',
     VoidCallback? onTaskAdded,
+    DownloadTaskInfo? repair,
   }) async {
+    if (!await TorrentDisclosure.confirm(context) || !context.mounted) {
+      return null;
+    }
     bool loadingDialogOpen = false;
     final cancelToken = CancelToken();
     final stage = ValueNotifier<String>('正在获取资源文件信息…');
@@ -122,7 +127,15 @@ class MagnetActionHelper {
       closeLoadingDialog();
       if (!context.mounted) return null;
       var taskInfo = preparedTask.taskInfo;
-      if (preparedTask.mediaItems.length > 1 &&
+      if (repair != null) {
+        if (!identical(DownloadManager().taskFor(repair.hash), repair)) {
+          return null;
+        }
+        taskInfo = taskInfo.copyWith(
+          hash: repair.hash,
+          targetPath: repair.targetPath,
+        );
+      } else if (preparedTask.mediaItems.length > 1 &&
           !(autoPlay && preparedTask.uniquelyMatched)) {
         final selected = await showDialog<int>(
           context: context,
@@ -176,8 +189,8 @@ class MagnetActionHelper {
       } else {
         AppFeedback.show(
           context,
-          const SnackBar(
-            content: Text('任务已加入下载中心。'),
+          SnackBar(
+            content: Text(repair == null ? '任务已加入下载中心。' : '已恢复种子信息。'),
             backgroundColor: Colors.green,
           ),
           download: true,
@@ -223,7 +236,6 @@ class MagnetActionHelper {
       _startupProbeBytes,
     );
 
-    final double progress = DownloadManager().getProgress(config.hash);
     final bool startupReady = await DownloadManager().isRangeReadable(
       config.hash,
       config.targetPath,
@@ -231,7 +243,7 @@ class MagnetActionHelper {
     if (!context.mounted) {
       return;
     }
-    if (!startupReady && progress < 1.0) {
+    if (!startupReady) {
       final bool shouldPlay =
           await showDialog<bool>(
             context: context,
@@ -258,10 +270,11 @@ class MagnetActionHelper {
       }
     }
 
-    final double latestProgress = DownloadManager().getProgress(config.hash);
+    final saved = DownloadManager().taskFor(config.hash);
     final File localFile = File(config.targetPath);
     final bool canUseLocalFile =
-        latestProgress >= 1.0 && await localFile.exists();
+        saved?.isCompleted == true &&
+        await config.copyWith(isCompleted: true).hasCompleteFile();
     TorrentStreamServer? streamServer;
     final int targetSize = config.targetSize > 0
         ? config.targetSize
@@ -307,7 +320,7 @@ class MagnetActionHelper {
     }
 
     if (!context.mounted) {
-      streamServer?.stop();
+      await streamServer?.stop();
       return;
     }
 
@@ -370,7 +383,7 @@ class _PlaybackBufferDialogState extends State<PlaybackBufferDialog> {
         _startupReady = startupReady;
       });
 
-      if (startupReady || progress >= 1.0) {
+      if (startupReady) {
         _finish(true);
       }
     } finally {
@@ -400,7 +413,7 @@ class _PlaybackBufferDialogState extends State<PlaybackBufferDialog> {
             const LinearProgressIndicator(),
             const SizedBox(height: 12),
             const Text(
-              '保留少量起播缓冲可降低未写入片段导致的花屏、噪点和卡顿。',
+              '正在等待分片校验。若等待过久，可转入后台继续下载，返回搜索页换源。',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ],

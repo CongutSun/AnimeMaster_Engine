@@ -114,7 +114,12 @@ class _RoleSubjectsPageState extends State<RoleSubjectsPage> {
           children: [
             const Icon(Icons.error_outline, size: 48, color: Colors.redAccent),
             const SizedBox(height: 16),
-            Text(errorMessage!, style: const TextStyle(color: Colors.grey)),
+            Text(
+              errorMessage!,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
             const SizedBox(height: 16),
             ElevatedButton(onPressed: _loadData, child: const Text('重试')),
           ],
@@ -123,8 +128,13 @@ class _RoleSubjectsPageState extends State<RoleSubjectsPage> {
     }
 
     if (subjects.isEmpty) {
-      return const Center(
-        child: Text('暂无相关作品记录', style: TextStyle(color: Colors.grey)),
+      return Center(
+        child: Text(
+          '暂无相关作品记录',
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       );
     }
 

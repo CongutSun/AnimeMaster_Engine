@@ -2,6 +2,8 @@ import '../utils/episode_helpers.dart' as episodes;
 import '../utils/bilibili_episode_matcher.dart';
 import '../utils/task_title_parser.dart';
 
+enum CacheFileState { unknown, available, missing }
+
 class CacheEpisodeFile {
   const CacheEpisodeFile(
     this.path,
@@ -10,6 +12,7 @@ class CacheEpisodeFile {
     this.number = 0,
     this.episodeId = 0,
     this.manual = false,
+    this.state = CacheFileState.unknown,
   });
   final String path;
   final int size;
@@ -17,6 +20,17 @@ class CacheEpisodeFile {
   final int number;
   final int episodeId;
   final bool manual;
+  final CacheFileState state;
+
+  CacheEpisodeFile withState(CacheFileState value) => CacheEpisodeFile(
+    path,
+    size,
+    label,
+    number: number,
+    episodeId: episodeId,
+    manual: manual,
+    state: value,
+  );
 
   static bool isVideo(String name) => RegExp(
     r'\.(rmvb|mkv|mp4|avi|mov|m4v|ts|m2ts|webm|flv|wmv|mpg|mpeg|ogm)$',
@@ -143,6 +157,7 @@ class CacheEpisodeFile {
     episodeId: id,
     number: ep,
     manual: confirmed,
+    state: state,
   );
   Map<String, dynamic> toJson() => {
     'path': path,
@@ -151,6 +166,7 @@ class CacheEpisodeFile {
     'number': number,
     'id': episodeId,
     'manual': manual,
+    if (state != CacheFileState.unknown) 'state': state.name,
   };
   factory CacheEpisodeFile.fromJson(Map<String, dynamic> v) => CacheEpisodeFile(
     v['path'] as String,
@@ -159,5 +175,8 @@ class CacheEpisodeFile {
     number: v['number'] as int,
     episodeId: v['id'] as int,
     manual: v['manual'] == true,
+    state:
+        CacheFileState.values.where((s) => s.name == v['state']).firstOrNull ??
+        CacheFileState.unknown,
   );
 }

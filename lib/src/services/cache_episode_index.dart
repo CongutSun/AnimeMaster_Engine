@@ -66,7 +66,9 @@ class CacheEpisodeIndex {
         files.where((f) => p.equals(f.path, task.targetPath)).firstOrNull ??
         files.firstOrNull;
     final indexed = task.copyWith(files: files);
-    return selected == null ? indexed : indexed.forFile(selected);
+    return selected == null
+        ? indexed
+        : indexed.forFile(selected).copyWith(isCompleted: task.isCompleted);
   }
 
   static Future<List<CacheEpisodeFile>> localFiles(

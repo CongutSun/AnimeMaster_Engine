@@ -95,7 +95,7 @@ class AppStrings {
   static const String resumeAutoTitle = '自动续播';
   static const String resumeAutoDesc = '自动从上一次的观看进度继续播放';
   static const String resumeNeverTitle = '始终从头播放';
-  static const String resumeNeverDesc = '每次打开视频都从头开始，不记忆进度';
+  static const String resumeNeverDesc = '不保存新进度，也不显示续播提示。已有记录会保留。';
   static const String pipTitle = '离开播放页自动小窗';
   static const String pipDesc = '开启后，在 Android 支持的设备上按主页键会进入画中画播放。';
   static const String autoNextTitle = '自动播放下一集';

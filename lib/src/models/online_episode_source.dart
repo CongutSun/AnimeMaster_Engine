@@ -29,6 +29,46 @@ class OnlineEpisodeQuery {
   }
 }
 
+class OnlineAutoplay {
+  final _attempts = <String>{};
+  bool _enabled = false;
+  String? _opening;
+  bool get waiting => _enabled && _opening == null;
+  bool get attempted => _attempts.isNotEmpty;
+
+  void start() {
+    _attempts.clear();
+    _opening = null;
+    _enabled = true;
+  }
+
+  void stop() {
+    _enabled = false;
+    _opening = null;
+  }
+
+  OnlineEpisodeSourceResult? take(Iterable<OnlineEpisodeSourceResult> sources) {
+    if (!waiting) return null;
+    final candidates =
+        sources
+            .where((s) => s.canAutoPlay && !_attempts.contains(s.mediaUrl))
+            .toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
+    if (candidates.isEmpty) return null;
+    final selected = candidates.first;
+    _opening = selected.mediaUrl;
+    _attempts.add(selected.mediaUrl);
+    return selected;
+  }
+
+  bool failed(String? url) {
+    if (url == null || _opening != url) return false;
+    _opening = null;
+    if (_attempts.length >= 3) stop();
+    return true;
+  }
+}
+
 class OnlineEpisodeSourceResult {
   final String title;
   final String pageUrl;
@@ -59,5 +99,18 @@ class OnlineEpisodeSourceResult {
         : Uri.tryParse(pageUrl)?.host ?? '';
   }
 
-  bool get canAutoPlay => bilibiliBvid == null && mediaUrl.trim().isNotEmpty;
+  OnlineEpisodeSourceResult pendingVerification() => bilibiliBvid != null
+      ? this
+      : OnlineEpisodeSourceResult(
+          title: title,
+          pageUrl: pageUrl,
+          mediaUrl: mediaUrl,
+          sourceName: sourceName,
+          snippet: '上次搜索结果，正在重新探测',
+          headers: headers,
+          score: score,
+        );
+
+  bool get canAutoPlay =>
+      verified && bilibiliBvid == null && mediaUrl.trim().isNotEmpty;
 }

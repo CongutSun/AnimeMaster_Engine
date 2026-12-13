@@ -24,9 +24,7 @@ class DownloadTaskRepository {
     final query = _database.select(_database.downloadTaskRecords)
       ..where(
         (t) =>
-            t.isCompleted.equals(true) &
-            (t.bangumiSubjectId.equals(subjectId) |
-                t.bangumiSubjectId.equals(0)),
+            t.bangumiSubjectId.equals(subjectId) | t.bangumiSubjectId.equals(0),
       );
     return query.watch().asyncMap((rows) async {
       final episode =
@@ -193,11 +191,18 @@ class DownloadTaskRepository {
   }
 
   DownloadTaskInfo _fromRecord(DownloadTaskRecord record) {
+    final files = <CacheEpisodeFile>[];
+    var issue = TorrentIssue.none;
+    try {
+      for (final f in jsonDecode(record.episodeFiles) as List) {
+        files.add(CacheEpisodeFile.fromJson(Map<String, dynamic>.from(f)));
+      }
+    } catch (_) {
+      issue = TorrentIssue.damagedIndex;
+    }
     return DownloadTaskInfo(
-      files: [
-        for (final f in jsonDecode(record.episodeFiles) as List)
-          CacheEpisodeFile.fromJson(Map<String, dynamic>.from(f)),
-      ],
+      files: files,
+      issue: issue,
       hash: record.hash,
       title: record.title,
       url: record.url,

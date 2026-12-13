@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -7,241 +8,247 @@ import '../managers/download_manager.dart';
 class TorrentStreamServer {
   static const int _chunkSize = 64 * 1024;
   static const int _startupProbeBytes = 512 * 1024;
-  static const int _maxHoleRetries = 960;
-  static const Duration _probeDelay = Duration(milliseconds: 250);
-
+  final Duration waitLimit;
+  final DownloadManager _manager;
   HttpServer? _server;
+  Future<String>? _starting;
+  Future<void>? _shutdown;
+  final _requests = <Future<void>>{};
+  final String _path = _newPath();
+
+  static String _newPath() {
+    final random = Random.secure();
+    return '/stream/${base64Url.encode(List.generate(24, (_) => random.nextInt(256)))}';
+  }
+
   final String videoFilePath;
   final int videoSize;
   final String infoHash;
+  int _generation = 0;
+  final _sockets = <Socket>{};
+  final _waits = StreamController<bool>.broadcast();
+  Stream<bool> get waiting => _waits.stream;
 
   TorrentStreamServer({
     required this.videoFilePath,
     required this.videoSize,
     required this.infoHash,
-  });
+    DownloadManager? manager,
+    this.waitLimit = const Duration(seconds: 12),
+  }) : _manager = manager ?? DownloadManager();
 
   Future<String> start() async {
-    await DownloadManager().prepareForPlayback(infoHash);
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _server!.listen(_handlePlayerRequest);
-    return 'http://127.0.0.1:${_server!.port}/stream';
+    if (_waits.isClosed) throw StateError('播放已取消');
+    return _starting ??= _bind();
   }
 
-  void stop() {
-    _server?.close(force: true);
+  Future<String> _bind() async {
+    await _manager.prepareForPlayback(infoHash);
+    if (_waits.isClosed) throw StateError('播放已取消');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (_waits.isClosed) {
+      await server.close(force: true);
+      throw StateError('播放已取消');
+    }
+    _server = server;
+    server.listen((request) {
+      final pending = _handlePlayerRequest(request);
+      _requests.add(pending);
+      unawaited(pending.whenComplete(() => _requests.remove(pending)));
+    });
+    return 'http://127.0.0.1:${server.port}$_path';
+  }
+
+  Future<void> stop() => _shutdown ??= _close();
+
+  Future<void> _close() async {
+    ++_generation;
+    final closing = _server?.close(force: true);
     _server = null;
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    _sockets.clear();
+    unawaited(_waits.close());
+    await closing;
+    await Future.wait(_requests.toList());
   }
 
   Future<void> _handlePlayerRequest(HttpRequest request) async {
-    if (request.method != 'GET' && request.method != 'HEAD') {
-      _sendErrorResponse(request, HttpStatus.methodNotAllowed);
-      return;
-    }
-
-    if (!DownloadManager().hasTask(infoHash)) {
-      _sendErrorResponse(request, HttpStatus.notFound);
-      return;
-    }
-
-    final File file = File(videoFilePath);
-    if (!await _waitUntilFileExists(file)) {
-      _sendErrorResponse(request, HttpStatus.notFound);
-      return;
-    }
-
-    final String? rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-    final bool hasRange =
-        rangeHeader != null && rangeHeader.startsWith('bytes=');
-    int start = 0;
-    int end = videoSize - 1;
-
-    if (hasRange) {
-      final List<String> range = rangeHeader.substring(6).split('-');
-      start = int.tryParse(range.first) ?? 0;
-      if (range.length > 1 && range[1].isNotEmpty) {
-        end = int.tryParse(range[1]) ?? end;
-      }
-    }
-
-    end = min(end, videoSize - 1);
-    if (start < 0 || start > end) {
-      _sendErrorResponse(request, HttpStatus.requestedRangeNotSatisfiable);
-      return;
-    }
-
-    DownloadManager().prioritizePlaybackRange(
-      infoHash,
-      videoFilePath,
-      start,
-      min(_startupProbeBytes, end - start + 1),
-    );
-
-    if (request.method != 'HEAD' &&
-        !await _waitForReadableRange(
-          file,
-          start,
-          min(_startupProbeBytes, end - start + 1),
-        )) {
-      _sendErrorResponse(request, HttpStatus.serviceUnavailable);
-      return;
-    }
-
-    request.response.statusCode = hasRange
-        ? HttpStatus.partialContent
-        : HttpStatus.ok;
-    request.response.headers.add(HttpHeaders.acceptRangesHeader, 'bytes');
-    request.response.headers.add(
-      HttpHeaders.contentTypeHeader,
-      _contentTypeForPath(videoFilePath),
-    );
-    request.response.headers.contentLength = end - start + 1;
-
-    if (hasRange) {
-      request.response.headers.add(
-        HttpHeaders.contentRangeHeader,
-        'bytes $start-$end/$videoSize',
-      );
-    }
-
-    if (request.method == 'HEAD') {
-      await request.response.close();
-      return;
-    }
-
-    RandomAccessFile? raf;
+    final response = request.response;
+    RandomAccessFile? file;
+    var disconnected = false;
+    Socket? socket;
     try {
-      raf = await file.open();
-      await raf.setPosition(start);
-      int currentPos = start;
-
-      while (currentPos <= end) {
-        if (!DownloadManager().hasTask(infoHash)) {
-          break;
-        }
-
-        final int bytesToRead = min(_chunkSize, end - currentPos + 1);
-        DownloadManager().prioritizePlaybackRange(
-          infoHash,
-          videoFilePath,
-          currentPos,
-          bytesToRead,
+      final server = _server;
+      if (server == null ||
+          request.uri.toString() != _path ||
+          request.headers.value(HttpHeaders.hostHeader) !=
+              '127.0.0.1:${server.port}') {
+        response.statusCode = HttpStatus.notFound;
+        response.contentLength = 0;
+        return;
+      }
+      response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      final head = request.method == 'HEAD';
+      if (!head && request.method != 'GET') {
+        response.statusCode = HttpStatus.methodNotAllowed;
+        return;
+      }
+      if (!_manager.hasTask(infoHash)) {
+        response.statusCode = HttpStatus.notFound;
+        return;
+      }
+      final header = request.headers.value(HttpHeaders.rangeHeader);
+      final range = header == null
+          ? null
+          : RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(header);
+      final from = int.tryParse(range?.group(1) ?? '');
+      final to = int.tryParse(range?.group(2) ?? '');
+      final start = from ?? max(0, videoSize - (to ?? videoSize));
+      final end = from == null
+          ? videoSize - 1
+          : min(to ?? videoSize - 1, videoSize - 1);
+      if (start > end || (header != null && from == null && to == null)) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes */$videoSize',
         );
-        final List<int> buffer = await _readReadyChunk(
-          raf,
-          currentPos,
-          bytesToRead,
+        return;
+      }
+      if (head) {
+        response.statusCode = header == null
+            ? HttpStatus.ok
+            : HttpStatus.partialContent;
+        response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          _contentTypeForPath(videoFilePath),
         );
-
-        if (buffer.length != bytesToRead) {
-          break;
+        response.contentLength = end - start + 1;
+        if (header != null) {
+          response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/$videoSize',
+          );
         }
+        return;
+      }
 
-        request.response.add(buffer);
-        currentPos += buffer.length;
+      // Observe disconnects even before any response headers have been sent.
+      final generation = ++_generation;
+      socket = await response.detachSocket(writeHeaders: false);
+      _sockets.add(socket);
+      socket.listen(
+        null,
+        onDone: () {
+          disconnected = true;
+        },
+        onError: (Object _) {
+          disconnected = true;
+        },
+      );
+      bool active() =>
+          !disconnected &&
+          generation == _generation &&
+          _server != null &&
+          _manager.hasTask(infoHash);
+      Future<bool> ready(int position, int count) async {
+        final watch = Stopwatch()..start();
+        var signaled = false;
+        try {
+          while (active() && watch.elapsed < waitLimit) {
+            if (await _manager.isRangeReadable(
+              infoHash,
+              videoFilePath,
+              start: position,
+              bytes: count,
+            )) {
+              return active();
+            }
+            if (!active()) return false;
+            if (!signaled) {
+              signaled = true;
+              _waits.add(true);
+              _manager.prioritizePlaybackRange(
+                infoHash,
+                videoFilePath,
+                position,
+                count,
+              );
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 125));
+          }
+          return false;
+        } finally {
+          if (signaled && generation == _generation && !_waits.isClosed) {
+            _waits.add(false);
+          }
+        }
+      }
+
+      if (_server == null) return;
+      _waits.add(false);
+      _manager.prioritizePlaybackRange(
+        infoHash,
+        videoFilePath,
+        start,
+        min(_startupProbeBytes, end - start + 1),
+      );
+      if (!await ready(start, min(_chunkSize, end - start + 1))) {
+        if (!disconnected) {
+          socket.write(
+            'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+          );
+        }
+        return;
+      }
+      file = await File(videoFilePath).open();
+      await file.setPosition(start);
+      socket.write(
+        [
+          header == null ? 'HTTP/1.1 200 OK' : 'HTTP/1.1 206 Partial Content',
+          'Connection: close',
+          'Cache-Control: no-store',
+          'Accept-Ranges: bytes',
+          'Content-Type: ${_contentTypeForPath(videoFilePath)}',
+          'Content-Length: ${end - start + 1}',
+          if (header != null) 'Content-Range: bytes $start-$end/$videoSize',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      for (var position = start; position <= end && active();) {
+        final count = min(_chunkSize, end - position + 1);
+        if (position != start && !await ready(position, count)) break;
+        if (!active()) break;
+        final chunk = await file.read(count);
+        if (chunk.length != count || !active()) break;
+        socket.add(chunk);
+        await socket.flush();
+        position += count;
       }
     } catch (_) {
-      // Ignore disconnected clients.
+      // A seek can close a socket while a read or flush is pending.
     } finally {
-      await raf?.close();
-      await request.response.close();
-    }
-  }
-
-  Future<bool> _waitUntilFileExists(File file) async {
-    if (await file.exists()) {
-      return true;
-    }
-
-    for (int i = 0; i < 10; i++) {
-      await Future.delayed(const Duration(milliseconds: 500));
-      if (await file.exists()) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  Future<bool> _waitForReadableRange(
-    File file,
-    int start,
-    int requiredBytes,
-  ) async {
-    if (requiredBytes <= 0) {
-      return true;
-    }
-
-    for (int i = 0; i < _maxHoleRetries; i++) {
-      if (!DownloadManager().hasTask(infoHash)) {
-        return false;
-      }
-
-      if (!await file.exists()) {
-        await Future.delayed(_probeDelay);
-        continue;
-      }
-
-      RandomAccessFile? raf;
       try {
-        final int fileLength = await file.length();
-        final int probeLength = min(requiredBytes, _chunkSize);
-        if (fileLength < start + probeLength) {
-          await Future.delayed(_probeDelay);
-          continue;
-        }
-
-        raf = await file.open();
-        await raf.setPosition(start);
-        final List<int> probe = await raf.read(probeLength);
-        if (probe.isNotEmpty && !_isZeroFilled(probe)) {
-          return true;
+        await file?.close();
+      } on IOException {
+        // Always release the response and detached socket as well.
+      }
+      try {
+        if (socket == null) {
+          await response.close();
+        } else {
+          await socket.close();
         }
       } catch (_) {
-        // The downloader may be replacing file handles while writing.
       } finally {
-        await raf?.close();
+        _sockets.remove(socket);
+        socket?.destroy();
       }
-
-      await Future.delayed(_probeDelay);
     }
-
-    return false;
-  }
-
-  Future<List<int>> _readReadyChunk(
-    RandomAccessFile raf,
-    int position,
-    int length,
-  ) async {
-    for (int i = 0; i < _maxHoleRetries; i++) {
-      if (!DownloadManager().hasTask(infoHash)) {
-        return const <int>[];
-      }
-
-      await raf.setPosition(position);
-      final int availableLength = await raf.length();
-      if (availableLength < position + length) {
-        await Future.delayed(_probeDelay);
-        continue;
-      }
-
-      final List<int> buffer = await raf.read(length);
-      if (buffer.length == length && !_isZeroFilled(buffer)) {
-        return buffer;
-      }
-
-      await Future.delayed(_probeDelay);
-    }
-
-    return const <int>[];
-  }
-
-  bool _isZeroFilled(List<int> buffer) {
-    if (buffer.isEmpty || buffer.first != 0 || buffer.last != 0) {
-      return false;
-    }
-    return !buffer.any((byte) => byte != 0);
   }
 
   String _contentTypeForPath(String path) {
@@ -271,10 +278,5 @@ class TorrentStreamServer {
       return 'video/mp2t';
     }
     return 'application/octet-stream';
-  }
-
-  void _sendErrorResponse(HttpRequest request, int statusCode) {
-    request.response.statusCode = statusCode;
-    request.response.close();
   }
 }

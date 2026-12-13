@@ -13,7 +13,7 @@ class OnboardingPage extends StatefulWidget {
 
   static Future<bool> hasCompleted() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_prefsKey) ?? false;
+    return prefs.get(_prefsKey) == true;
   }
 
   static Future<void> markCompleted() async {
@@ -28,6 +28,7 @@ class OnboardingPage extends StatefulWidget {
 class _OnboardingPageState extends State<OnboardingPage> {
   final PageController _controller = PageController();
   int _currentPage = 0;
+  bool _finishing = false;
 
   static const List<_OnboardingStep> _steps = <_OnboardingStep>[
     _OnboardingStep(
@@ -65,8 +66,18 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 
   Future<void> _finish() async {
-    await OnboardingPage.markCompleted();
-    widget.onComplete();
+    if (_finishing) return;
+    _finishing = true;
+    try {
+      try {
+        await OnboardingPage.markCompleted();
+      } catch (_) {
+        // A storage failure must not block entry to the app.
+      }
+      if (mounted) widget.onComplete();
+    } finally {
+      _finishing = false;
+    }
   }
 
   @override
@@ -94,57 +105,108 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   itemCount: _steps.length,
                   itemBuilder: (BuildContext context, int index) {
                     final _OnboardingStep step = _steps[index];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 44),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Container(
-                            width: 108,
-                            height: 108,
-                            decoration: BoxDecoration(
-                              color: colors.primary.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(32),
+                    return LayoutBuilder(
+                      builder: (context, box) {
+                        final compact =
+                            box.maxHeight < 460 || box.maxWidth < 360;
+                        final landscape =
+                            box.maxWidth > box.maxHeight && box.maxWidth >= 480;
+                        final side = compact ? 72.0 : 108.0;
+                        final icon = Container(
+                          width: side,
+                          height: side,
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(side * 0.3),
+                          ),
+                          child: Icon(
+                            step.icon,
+                            size: side * 0.5,
+                            color: colors.primary,
+                          ),
+                        );
+                        final copy = Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              step.title,
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                              textAlign: TextAlign.center,
                             ),
-                            child: Icon(
-                              step.icon,
-                              size: 52,
-                              color: colors.primary,
+                            SizedBox(height: compact ? 10 : 16),
+                            Text(
+                              step.description,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                height: 1.55,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        );
+                        return SingleChildScrollView(
+                          key: PageStorageKey('onboarding-$index'),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: box.maxHeight,
+                            ),
+                            child: Center(
+                              child: Container(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 720,
+                                ),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: compact ? 24 : 44,
+                                  vertical: 16,
+                                ),
+                                child: landscape
+                                    ? Row(
+                                        children: [
+                                          icon,
+                                          const SizedBox(width: 28),
+                                          Expanded(child: copy),
+                                        ],
+                                      )
+                                    : Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          icon,
+                                          SizedBox(height: compact ? 20 : 42),
+                                          copy,
+                                        ],
+                                      ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 42),
-                          Text(
-                            step.title,
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            step.description,
-                            style: TextStyle(
-                              fontSize: 15,
-                              color: colors.onSurfaceVariant,
-                              height: 1.55,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     );
                   },
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: <Widget>[
-                    TextButton(
-                      onPressed: _finish,
-                      child: const Text(AppStrings.onboardingSkip),
-                    ),
+                    if (_currentPage > 0)
+                      IconButton(
+                        tooltip: '上一步',
+                        onPressed: () => _controller.previousPage(
+                          duration: const Duration(milliseconds: 320),
+                          curve: Curves.easeOutCubic,
+                        ),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                    if (_currentPage != _steps.length - 1)
+                      Flexible(
+                        child: TextButton(
+                          onPressed: _finish,
+                          child: const Text(AppStrings.onboardingSkip),
+                        ),
+                      ),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: List<Widget>.generate(_steps.length, (
@@ -165,12 +227,21 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         );
                       }),
                     ),
-                    FilledButton(
-                      onPressed: _nextPage,
-                      child: Text(
-                        _currentPage < _steps.length - 1
-                            ? AppStrings.onboardingNext
-                            : AppStrings.onboardingDone,
+                    Flexible(
+                      flex: 2,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
+                        ),
+                        onPressed: _nextPage,
+                        child: Text(
+                          _currentPage < _steps.length - 1
+                              ? AppStrings.onboardingNext
+                              : AppStrings.onboardingDone,
+                        ),
                       ),
                     ),
                   ],

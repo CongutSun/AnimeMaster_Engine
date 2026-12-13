@@ -7,11 +7,14 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:dtorrent_parser/dtorrent_parser.dart';
 import 'package:dtorrent_task/dtorrent_task.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show EventChannel;
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/download_task_info.dart';
 import '../models/cache_episode_file.dart';
 import '../services/cache_episode_index.dart';
+import '../services/torrent_policy.dart';
 import '../models/bilibili_video.dart';
 import '../repositories/download_task_repository.dart';
 import '../services/background_download_service.dart';
@@ -22,19 +25,17 @@ import '../utils/app_storage_paths.dart';
 import '../utils/tracker_pool.dart';
 import '../utils/transfer_policy.dart';
 
-List<DownloadTaskInfo> _decodeLegacyDownloadTasks(String tasksJson) {
-  final Object? decoded = jsonDecode(tasksJson);
-  if (decoded is! List) {
-    return <DownloadTaskInfo>[];
+({List<DownloadTaskInfo> tasks, int skipped}) _decodeLegacyDownloadTasks(
+  String json,
+) {
+  final rows = jsonDecode(json) as List;
+  final tasks = <DownloadTaskInfo>[];
+  for (final row in rows) {
+    try {
+      tasks.add(DownloadTaskInfo.fromJson(Map<String, dynamic>.from(row)));
+    } catch (_) {}
   }
-
-  return decoded
-      .whereType<Map>()
-      .map(
-        (Map<dynamic, dynamic> item) =>
-            DownloadTaskInfo.fromJson(Map<String, dynamic>.from(item)),
-      )
-      .toList(growable: false);
+  return (tasks: tasks, skipped: rows.length - tasks.length);
 }
 
 class _BilibiliJob {
@@ -88,6 +89,41 @@ class DownloadManager extends ChangeNotifier {
   static const _seedingPreference = 'download_seeding_enabled';
   bool _seedingEnabled = true;
   bool get seedingEnabled => _seedingEnabled;
+  static const _unmeteredPreference = 'download_seeding_unmetered';
+  bool _unmeteredOnly = true;
+  bool get unmeteredOnly => _unmeteredOnly;
+  bool _metered = Platform.isAndroid;
+  StreamSubscription<bool>? _network;
+  final _players = <Object>{};
+  String? get seedingWaitReason {
+    if (_unmeteredOnly && _metered) return '等待非计费网络';
+    if (_players.isNotEmpty) return '播放期间暂停做种';
+    if (_runningBili != null) return 'B站缓存期间暂停做种';
+    return null;
+  }
+
+  bool get _maySeed => _seedingEnabled && seedingWaitReason == null;
+
+  Future<void> setUnmeteredOnly(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(_unmeteredPreference, value)) {
+      throw StateError('做种设置保存失败');
+    }
+    _unmeteredOnly = value;
+    await _enforceConcurrency();
+  }
+
+  Future<void> setPlaybackActive(Object player, bool active) async {
+    final changed = active ? _players.add(player) : _players.remove(player);
+    if (changed && _activeTasks.isNotEmpty) await _enforceConcurrency();
+  }
+
+  Future<void> setMetered(bool value) async {
+    if (_metered == value) return;
+    _metered = value;
+    await _enforceConcurrency();
+  }
+
   Future<void>? _scheduling;
   bool _scheduleAgain = false;
   Timer? _speedTimer;
@@ -152,6 +188,7 @@ class DownloadManager extends ChangeNotifier {
       throw const BilibiliVideoException('这个分 P 未开放离线缓存。');
     }
     final key = 'bili_${video.bvid}_${part.cid}';
+    await _ensureWritable(key);
     final dir = await _bilibili.directoryFor(key);
     if (_deletingBili.contains(key) || _biliJobs.containsKey(key)) return false;
     final existing = _taskConfigs[key];
@@ -240,7 +277,7 @@ class DownloadManager extends ChangeNotifier {
   Future<void> _runBilibili(DownloadTaskInfo task, _BilibiliJob job) async {
     final key = task.hash;
     try {
-      await _syncBackgroundService();
+      await _enforceConcurrency();
       if (job.cancel.isCancelled) return;
       notifyListeners();
       final complete = await _bilibili.download(
@@ -284,7 +321,7 @@ class DownloadManager extends ChangeNotifier {
       _runningBili = null;
       _startNextBilibili();
       try {
-        final background = _syncBackgroundService();
+        final background = _enforceConcurrency();
         notifyListeners();
         await background;
       } finally {
@@ -323,108 +360,258 @@ class DownloadManager extends ChangeNotifier {
     return job.stage;
   }
 
-  Future<void> initPersistedTasks() => _initialization ??= _restoreTasks();
+  bool _restoring = false;
+  bool _storageUnavailable = false;
+  int _skipped = 0;
+  final _unreadable = <String>{};
+  bool get restoring => _restoring;
+  String? get recoveryMessage => _storageUnavailable
+      ? '下载记录暂时无法读取，已暂停写入。'
+      : _skipped > 0
+      ? '有 $_skipped 条下载记录未能恢复，原始数据已保留。'
+      : null;
+
+  Future<void> initPersistedTasks() => _initialization ??= _recover();
+
+  Future<void> retryRestore() {
+    if (!_restoring && recoveryMessage != null) _initialization = null;
+    return initPersistedTasks();
+  }
+
+  Future<void> _recover() async {
+    _restoring = true;
+    _skipped = 0;
+    notifyListeners();
+    try {
+      await _restoreTasks();
+      _storageUnavailable = false;
+    } catch (_) {
+      _storageUnavailable = true;
+    } finally {
+      _restoring = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _ensureWritable(String hash) async {
+    await _initialization;
+    if (_storageUnavailable || _unreadable.contains(hash)) {
+      throw StateError('下载记录不可读，请在下载中心重试恢复。');
+    }
+  }
 
   Future<void> _restoreTasks() async {
     final prefs = await SharedPreferences.getInstance();
-    _seedingEnabled = prefs.getBool(_seedingPreference) ?? true;
+    _seedingEnabled = prefs.get(_seedingPreference) != false;
+    _unmeteredOnly = prefs.get(_unmeteredPreference) != false;
+    if (Platform.isAndroid) {
+      _network ??= const EventChannel('com.animemaster.app/metered')
+          .receiveBroadcastStream()
+          .map((value) => value != false)
+          .distinct()
+          .listen(setMetered, onError: (Object _) => setMetered(true));
+    }
     final List<DownloadTaskInfo> persistedTasks =
         await _loadPersistedTaskConfigs();
-    bool hasMigratedTask = false;
-
+    _unreadable.clear();
     if (persistedTasks.isEmpty) {
       await _syncBackgroundService();
       return;
     }
 
+    var restored = 0;
     for (DownloadTaskInfo info in persistedTasks) {
-      Future<DownloadTaskInfo> indexFiles(
-        DownloadTaskInfo old, [
-        Torrent? torrent,
-      ]) async {
-        if (old.files.isNotEmpty) {
-          return old;
-        }
-        final catalog = await _taskRepository.catalog(old.bangumiSubjectId);
-        final files = torrent == null
-            ? await CacheEpisodeIndex.localFiles(old, catalog)
-            : CacheEpisodeIndex.torrent(
-                torrent,
-                old.savePath,
-                old.subjectTitle,
-                catalog,
-                releaseTitle: old.title,
-              );
-        if (old.isBilibili && files.length == 1) {
-          files[0] = await _taskRepository.legacyPartBinding(
-            old,
-            files.single,
-            catalog,
-          );
-        }
-        final indexed = CacheEpisodeIndex.attach(old, files);
-        await _taskRepository.saveIndex(indexed);
-        return indexed;
-      }
-
-      if (info.isBilibili) {
-        info = await indexFiles(info);
-        if (info.isCompleted && !await info.hasCompleteFile()) {
-          info = info.copyWith(isCompleted: false, isPaused: true);
-          await _taskRepository.upsert(info);
-        }
-        if (!info.isCompleted) await _rememberStopped(info, '已暂停');
-        _taskConfigs[info.hash] = info;
-        continue;
-      }
-      final File torrentFile = File('${info.savePath}/meta.torrent');
-      if (!await torrentFile.exists()) {
-        _taskConfigs[info.hash] = await indexFiles(info);
-        continue;
-      }
-
+      if (++restored % 16 == 0) await Future<void>.delayed(Duration.zero);
+      if (_taskConfigs.containsKey(info.hash)) continue;
       try {
-        final Uint8List bytes = await torrentFile.readAsBytes();
-        final Torrent torrent = await Torrent.parseFromBytes(bytes);
-
-        if (info.targetPath.isEmpty) {
-          info = info.copyWith(
-            targetPath: _resolveTargetPath(info.savePath, torrent),
-          );
-          hasMigratedTask = true;
+        if (info.issue == TorrentIssue.damagedIndex) {
+          throw const FormatException();
         }
-        if (info.targetSize <= 0 && info.targetPath.isNotEmpty) {
-          info = info.copyWith(
-            targetSize: _resolveTargetSize(torrent, info.targetPath),
-          );
-          hasMigratedTask = true;
+        if (info.isBilibili) {
+          info = await _indexFiles(info);
+          if (info.isCompleted && !await info.hasCompleteFile()) {
+            info = info.copyWith(isCompleted: false, isPaused: true);
+            await _taskRepository.upsert(info);
+          }
+          if (!info.isCompleted) await _rememberStopped(info, '已暂停');
+          _taskConfigs[info.hash] = info;
+          continue;
         }
-
-        info = await indexFiles(info, torrent);
-        _injectTrackersToTorrent(torrent, info.url);
-
-        final TorrentTask task = _createTask(torrent, info.savePath, false);
-        _activeTasks[info.hash] = task;
-        _taskConfigs[info.hash] = info;
-        _pausedStates[info.hash] = info.isPaused;
-        _queuedStates[info.hash] = false;
-        _lastDownloadedBytes[info.hash] = task.downloaded ?? 0;
-        _lastSpeedSampleTimes[info.hash] = DateTime.now();
-        _currentSpeeds[info.hash] = 0.0;
-        _currentUploadSpeeds[info.hash] = 0.0;
-        _lastNotifiedProgress[info.hash] = info.isCompleted ? 1.0 : 0.0;
-        _lastNotifiedSpeeds[info.hash] = 0.0;
-        _lastNotifiedUploadSpeeds[info.hash] = 0.0;
-      } catch (error) {
-        _taskConfigs[info.hash] = await indexFiles(info);
-        debugPrint('Failed to restore task: $error');
+        await _restoreTorrent(info);
+      } catch (_) {
+        _taskConfigs.remove(info.hash);
+        _activeTasks.remove(info.hash);
+        _unreadable.add(info.hash);
+        _skipped++;
       }
-    }
-
-    if (hasMigratedTask) {
-      await _persistAllTasks();
     }
     await _enforceConcurrency();
+  }
+
+  Future<DownloadTaskInfo> _indexFiles(
+    DownloadTaskInfo old, [
+    Torrent? torrent,
+  ]) async {
+    if (old.files.isNotEmpty) {
+      return old;
+    }
+    final catalog = await _taskRepository.catalog(old.bangumiSubjectId);
+    final files = torrent == null
+        ? await CacheEpisodeIndex.localFiles(old, catalog)
+        : CacheEpisodeIndex.torrent(
+            torrent,
+            old.savePath,
+            old.subjectTitle,
+            catalog,
+            releaseTitle: old.title,
+          );
+    if (old.isBilibili && files.length == 1) {
+      files[0] = await _taskRepository.legacyPartBinding(
+        old,
+        files.single,
+        catalog,
+      );
+    }
+    final indexed = CacheEpisodeIndex.attach(old, files);
+    await _taskRepository.saveIndex(indexed);
+    return indexed;
+  }
+
+  static void _checkTaskHash(DownloadTaskInfo info, Torrent torrent) {
+    if (RegExp(r'^[a-fA-F0-9]{40}$').hasMatch(info.hash)) {
+      TorrentPolicy.checkHash(torrent, info.hash);
+    }
+  }
+
+  // Preallocated files can have their final length before they finish downloading.
+  // Only recheck files that belonged to a completed download.
+  Future<DownloadTaskInfo> _checkMedia(DownloadTaskInfo info) async {
+    if (!info.isCompleted &&
+        !info.files.any((f) => f.state != CacheFileState.unknown)) {
+      return info;
+    }
+    final checked = <CacheEpisodeFile>[];
+    for (final file in info.files) {
+      if (!info.isCompleted && file.state == CacheFileState.unknown) {
+        checked.add(file);
+        continue;
+      }
+      final item = info.forFile(file).copyWith(isCompleted: true);
+      final valid = await item.hasCompleteFile();
+      checked.add(
+        file.withState(
+          valid ? CacheFileState.available : CacheFileState.missing,
+        ),
+      );
+    }
+    final completed =
+        checked.isNotEmpty &&
+        checked.every((f) => f.state == CacheFileState.available);
+    if (completed && info.isCompleted) return info;
+    final missing =
+        checked.isEmpty ||
+        checked.any((f) => f.state == CacheFileState.missing);
+    return info.copyWith(
+      files: checked,
+      isCompleted: completed,
+      isPaused: info.isPaused || missing,
+      issue: missing ? TorrentIssue.media : TorrentIssue.none,
+    );
+  }
+
+  Future<void> _restoreTorrent(
+    DownloadTaskInfo original, {
+    bool recheck = false,
+  }) async {
+    var info = original.copyWith(issue: TorrentIssue.none);
+    Torrent? torrent;
+    try {
+      final file = File('${info.savePath}/meta.torrent');
+      if (await file.exists()) {
+        final parsed = await Torrent.parseFromBytes(await file.readAsBytes());
+        if (parsed.private != true) _checkTaskHash(info, parsed);
+        if (parsed.files.isNotEmpty || parsed.private == true) torrent = parsed;
+      }
+    } catch (_) {
+      // An unreadable metainfo file does not invalidate completed media.
+    }
+    final isPrivate = torrent?.private == true;
+    if (torrent != null) {
+      if (info.targetPath.isEmpty) {
+        info = info.copyWith(
+          targetPath: _resolveTargetPath(info.savePath, torrent),
+        );
+      }
+      if (info.targetSize <= 0 && info.targetPath.isNotEmpty) {
+        info = info.copyWith(
+          targetSize: _resolveTargetSize(torrent, info.targetPath),
+        );
+      }
+    }
+    try {
+      info = await _indexFiles(info, torrent);
+    } on FormatException {
+      torrent = null;
+      info = await _indexFiles(info);
+    }
+    info = await _checkMedia(info);
+    if (recheck && !identical(_taskConfigs[info.hash], original)) return;
+
+    TorrentTask? task;
+    if (isPrivate) {
+      info = info.copyWith(issue: TorrentIssue.private);
+    } else if (torrent == null) {
+      info = info.copyWith(issue: TorrentIssue.metadata);
+    } else if (info.issue == TorrentIssue.none) {
+      try {
+        _injectTrackersToTorrent(torrent, info.url);
+        task = _createTask(torrent, info.savePath, false);
+      } catch (_) {
+        info = info.copyWith(issue: TorrentIssue.metadata);
+      }
+    }
+    if (task == null) {
+      info = info.copyWith(isPaused: true);
+    } else {
+      _activeTasks[info.hash] = task;
+      _lastDownloadedBytes[info.hash] = task.downloaded ?? 0;
+      _lastSpeedSampleTimes[info.hash] = DateTime.now();
+      _currentSpeeds[info.hash] = 0.0;
+      _currentUploadSpeeds[info.hash] = 0.0;
+      _lastNotifiedProgress[info.hash] = info.isCompleted ? 1.0 : 0.0;
+      _lastNotifiedSpeeds[info.hash] = 0.0;
+      _lastNotifiedUploadSpeeds[info.hash] = 0.0;
+    }
+    _taskConfigs[info.hash] = info;
+    _pausedStates[info.hash] = info.isPaused;
+    _queuedStates[info.hash] = false;
+    if (recheck ||
+        original.isCompleted != info.isCompleted ||
+        original.isPaused != info.isPaused ||
+        original.targetPath != info.targetPath ||
+        original.targetSize != info.targetSize ||
+        !identical(original.files, info.files)) {
+      await _persistTask(info.hash);
+    }
+  }
+
+  Future<void> recheckTask(String hash) async {
+    final info = _taskConfigs[hash];
+    if (info == null ||
+        info.issue == TorrentIssue.none ||
+        info.issue == TorrentIssue.private) {
+      return;
+    }
+    await _restoreTorrent(info, recheck: true);
+    await _enforceConcurrency();
+  }
+
+  Future<void> resumeRepair(String hash) async {
+    final info = _taskConfigs[hash];
+    if (info == null || info.issue != TorrentIssue.media) return;
+    final bytes = await File('${info.savePath}/meta.torrent').readAsBytes();
+    if (!identical(info, _taskConfigs[hash])) return;
+    await addTask(info, bytes);
   }
 
   Future<List<DownloadTaskInfo>> _loadPersistedTaskConfigs() async {
@@ -440,18 +627,16 @@ class DownloadManager extends ChangeNotifier {
       return <DownloadTaskInfo>[];
     }
 
-    try {
-      final List<DownloadTaskInfo> legacyTasks = await compute(
-        _decodeLegacyDownloadTasks,
-        legacyJson,
-      );
-      await _taskRepository.upsertAll(legacyTasks);
+    final result = await compute(_decodeLegacyDownloadTasks, legacyJson);
+    _skipped += result.skipped;
+    if (result.skipped == 0) {
+      await _taskRepository.upsertAll(result.tasks);
       await prefs.remove('anime_saved_tasks');
-      return legacyTasks;
-    } catch (error) {
-      debugPrint('Failed to migrate legacy download tasks: $error');
-      return <DownloadTaskInfo>[];
+    } else {
+      await prefs.setString('anime_saved_tasks_recovery', legacyJson);
+      await _taskRepository.upsertAll(result.tasks);
     }
+    return result.tasks;
   }
 
   Future<void> _persistTask(String hash) async {
@@ -562,6 +747,14 @@ class DownloadManager extends ChangeNotifier {
     Uint8List torrentBytes, {
     bool streamOptimized = false,
   }) async {
+    await _ensureWritable(info.hash);
+    final torrent = await Torrent.parseFromBytes(torrentBytes);
+    TorrentPolicy.requirePublic(torrent);
+    _checkTaskHash(info, torrent);
+    final saved = _taskConfigs[info.hash];
+    if (saved?.issue == TorrentIssue.private) {
+      throw const PrivateTorrentException();
+    }
     if (_activeTasks.containsKey(info.hash)) {
       final DownloadTaskInfo? existingConfig = _taskConfigs[info.hash];
       if (existingConfig != null) {
@@ -609,17 +802,69 @@ class DownloadManager extends ChangeNotifier {
       return;
     }
 
+    if (saved != null && saved.issue != TorrentIssue.none) {
+      final catalog = await _taskRepository.catalog(saved.bangumiSubjectId);
+      final files = CacheEpisodeIndex.torrent(
+        torrent,
+        saved.savePath,
+        saved.subjectTitle,
+        catalog,
+        releaseTitle: saved.title,
+      );
+      final prior = {
+        for (final file in saved.files) p.normalize(file.path): file,
+      };
+      for (var i = 0; i < files.length; i++) {
+        final old = prior[p.normalize(files[i].path)];
+        if (old == null) continue;
+        if (old.manual) {
+          files[i] = files[i].bind(
+            old.episodeId,
+            old.label,
+            old.number,
+            confirmed: true,
+          );
+        }
+        if (old.state == CacheFileState.available &&
+            old.size == files[i].size) {
+          files[i] = files[i].withState(CacheFileState.available);
+        }
+      }
+      info = CacheEpisodeIndex.attach(
+        saved.copyWith(
+          url: info.url,
+          targetPath: info.targetPath,
+          issue: TorrentIssue.none,
+        ),
+        files,
+      );
+      info = await _checkMedia(info);
+      if (!identical(saved, _taskConfigs[info.hash])) return;
+      if (info.issue == TorrentIssue.media) {
+        info = info.copyWith(
+          issue: TorrentIssue.none,
+          files: [
+            for (final file in info.files)
+              file.state == CacheFileState.missing
+                  ? file.withState(CacheFileState.unknown)
+                  : file,
+          ],
+        );
+      }
+    }
     final Directory targetDir = Directory(info.savePath);
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
 
     final File torrentFile = File('${info.savePath}/meta.torrent');
-    if (!await torrentFile.exists()) {
-      await torrentFile.writeAsBytes(torrentBytes);
+    if (!identical(saved, _taskConfigs[info.hash])) return;
+    if (saved?.issue != TorrentIssue.media || !await torrentFile.exists()) {
+      final temp = File('${torrentFile.path}.part');
+      await temp.writeAsBytes(torrentBytes, flush: true);
+      await temp.rename(torrentFile.path);
     }
 
-    final Torrent torrent = await Torrent.parseFromBytes(torrentBytes);
     _injectTrackersToTorrent(torrent, info.url);
 
     if (streamOptimized) {
@@ -634,8 +879,8 @@ class DownloadManager extends ChangeNotifier {
 
     _activeTasks[info.hash] = task;
     _taskConfigs[info.hash] = info;
-    info.isPaused = false;
-    _pausedStates[info.hash] = false;
+    info.isPaused = info.isCompleted && saved?.isPaused == true;
+    _pausedStates[info.hash] = info.isPaused;
     _queuedStates[info.hash] = false;
     _lastDownloadedBytes[info.hash] = 0;
     _lastSpeedSampleTimes[info.hash] = DateTime.now();
@@ -680,14 +925,14 @@ class DownloadManager extends ChangeNotifier {
   Future<void> _startOrResumeTask(String hash) async {
     final DownloadTaskInfo? config = _taskConfigs[hash];
     TorrentTask? task = _activeTasks[hash];
-    if (task == null || config == null) return;
+    if (task == null || config == null || task.metaInfo.private == true) return;
 
     await BackgroundDownloadService.setActivity(
       config.isCompleted
           ? TransferActivity.seeding
           : TransferActivity.downloading,
     );
-    if (isPaused(hash) || (config.isCompleted && !_seedingEnabled)) return;
+    if (isPaused(hash) || (config.isCompleted && !_maySeed)) return;
 
     if (task.state == TaskState.paused) {
       task.resume();
@@ -775,33 +1020,62 @@ class DownloadManager extends ChangeNotifier {
     } catch (_) {}
   }
 
+  static bool coversVerifiedRange({
+    required int offset,
+    required int start,
+    required int bytes,
+    required int pieceLength,
+    required int pieceCount,
+    required bool Function(int) verified,
+  }) {
+    if (offset < 0 || start < 0 || bytes <= 0 || pieceLength <= 0) return false;
+    final first = (offset + start) ~/ pieceLength;
+    final last = (offset + start + bytes - 1) ~/ pieceLength;
+    if (last >= pieceCount) return false;
+    for (var i = first; i <= last; i++) {
+      if (!verified(i)) return false;
+    }
+    return true;
+  }
+
   Future<bool> isRangeReadable(
     String hash,
     String path, {
     int start = 0,
     int bytes = 512 * 1024,
   }) async {
-    if (!hasTask(hash)) {
+    final task = _activeTasks[hash];
+    final config = _taskConfigs[hash];
+    if (task == null || config == null || start < 0 || bytes <= 0) return false;
+    final meta = task.metaInfo;
+    final file = _findTorrentFileForPath(meta, path);
+    if (file == null ||
+        !p.equals(
+          p.join(config.savePath, file.path.replaceAll('\\', '/')),
+          path,
+        ) ||
+        start >= file.length) {
       return false;
     }
-    final File file = File(path);
-    if (!await file.exists()) {
-      return false;
-    }
-    final int requiredBytes = math.max(1, bytes);
-    final int probeLength = math.min(requiredBytes, 64 * 1024);
+    final count = math.min(bytes, file.length - start);
     try {
-      if (await file.length() < start + probeLength) {
+      final manager = task.fileManager;
+      if (!config.isCompleted &&
+          (manager == null ||
+              !coversVerifiedRange(
+                offset: file.offset,
+                start: start,
+                bytes: count,
+                pieceLength: meta.pieceLength,
+                pieceCount: meta.pieces.length,
+                verified: manager.localHave,
+              ))) {
         return false;
       }
-      final RandomAccessFile raf = await file.open();
-      try {
-        await raf.setPosition(start);
-        final List<int> probe = await raf.read(probeLength);
-        return probe.isNotEmpty && !_isZeroFilled(probe);
-      } finally {
-        await raf.close();
-      }
+      final stat = await FileStat.stat(path);
+      return identical(task, _activeTasks[hash]) &&
+          stat.type == FileSystemEntityType.file &&
+          stat.size >= start + count;
     } catch (_) {
       return false;
     }
@@ -1021,6 +1295,7 @@ class DownloadManager extends ChangeNotifier {
     final List<String> downloadCandidates = _taskConfigs.entries
         .where(
           (MapEntry<String, DownloadTaskInfo> entry) =>
+              _activeTasks.containsKey(entry.key) &&
               !entry.value.isBilibili &&
               !entry.value.isCompleted &&
               _pausedStates[entry.key] != true,
@@ -1035,6 +1310,7 @@ class DownloadManager extends ChangeNotifier {
     final List<String> seedCandidates = _taskConfigs.entries
         .where(
           (MapEntry<String, DownloadTaskInfo> entry) =>
+              _activeTasks.containsKey(entry.key) &&
               !entry.value.isBilibili &&
               entry.value.isCompleted &&
               _pausedStates[entry.key] != true,
@@ -1043,7 +1319,7 @@ class DownloadManager extends ChangeNotifier {
         .toList();
     seedCandidates.sort(_compareTransferPriority);
 
-    final int seedSlots = _seedingEnabled && allowedDownloads.isEmpty
+    final int seedSlots = _maySeed && allowedDownloads.isEmpty
         ? _maxActiveSeedsWhenIdle
         : 0;
     final Set<String> allowedSeeds = seedCandidates.take(seedSlots).toSet();
@@ -1080,7 +1356,9 @@ class DownloadManager extends ChangeNotifier {
         _currentSpeeds[hash] = 0.0;
         _currentUploadSpeeds[hash] = 0.0;
         if (task.state == TaskState.running) task.pause();
-        if (config.isCompleted && blocked && task.state != TaskState.stopped) {
+        if (config.isCompleted &&
+            (blocked || !_maySeed) &&
+            task.state != TaskState.stopped) {
           await _syncBackgroundService();
           try {
             await task.stop();
@@ -1128,13 +1406,6 @@ class DownloadManager extends ChangeNotifier {
         .where((f) => normalize(f.path).split('/').last == basename)
         .toList();
     return named.length == 1 ? named.single : null;
-  }
-
-  bool _isZeroFilled(List<int> buffer) {
-    if (buffer.isEmpty || buffer.first != 0 || buffer.last != 0) {
-      return false;
-    }
-    return !buffer.any((int byte) => byte != 0);
   }
 
   void _addDhtBootstrapNodes(TorrentTask task) {
@@ -1191,6 +1462,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   void _requestPeerSources(TorrentTask task, {required int trackerLimit}) {
+    if (task.metaInfo.private == true) return;
     task.requestPeersFromDHT();
     final String hash = task.metaInfo.infoHashBuffer.join(',');
     final TrackerRotation rotation = _trackerRotations.putIfAbsent(
@@ -1208,6 +1480,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   void _injectTrackersToTorrent(Torrent torrent, String magnetUrl) {
+    TorrentPolicy.requirePublic(torrent);
     final Set<String> existingTrackers = torrent.announces
         .map((Uri uri) => uri.toString())
         .toSet();
@@ -1467,6 +1740,7 @@ class DownloadManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    unawaited(_network?.cancel());
     _speedTimer?.cancel();
     _maintenanceTimer?.cancel();
     for (final Timer timer in _peerWarmupTimers.values) {

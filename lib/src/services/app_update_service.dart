@@ -1,4 +1,3 @@
-import '../widgets/app_feedback.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -6,6 +5,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -13,19 +13,23 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/dio_client.dart';
+import '../config/embedded_credentials.dart';
 import '../models/app_update_info.dart';
 import '../utils/app_strings.dart';
+import '../widgets/app_feedback.dart';
 
 class AppUpdateCheckResult {
   final PackageInfo packageInfo;
   final AppUpdateInfo? latest;
   final bool updateAvailable;
+  final Uri? manifestUri;
   final String message;
 
   const AppUpdateCheckResult({
     required this.packageInfo,
     required this.latest,
     required this.updateAvailable,
+    this.manifestUri,
     required this.message,
   });
 }
@@ -102,6 +106,7 @@ class AppUpdateService {
       return AppUpdateCheckResult(
         packageInfo: packageInfo,
         latest: latest,
+        manifestUri: response.realUri == manifestUri ? manifestUri : null,
         updateAvailable: updateAvailable,
         message: updateAvailable
             ? AppStrings.updateAvailable
@@ -307,6 +312,22 @@ class AppUpdateService {
     };
   }
 
+  bool _requiresUpdate(AppUpdateCheckResult result) {
+    final latest = result.latest;
+    final localBuild = int.tryParse(result.packageInfo.buildNumber);
+    return defaultTargetPlatform == TargetPlatform.android &&
+        result.updateAvailable &&
+        latest != null &&
+        latest.forceUpdate &&
+        localBuild != null &&
+        latest.buildNumber > localBuild &&
+        _isTrustedHttpsUri(result.manifestUri) &&
+        result.manifestUri ==
+            Uri.tryParse(EmbeddedCredentials.appUpdateFeedUrl.trim()) &&
+        _isTrustedHttpsUri(Uri.tryParse(resolveDownloadUrl(latest))) &&
+        isValidSha256(resolveSha256(latest) ?? '');
+  }
+
   static bool _showingUpdate = false;
   static bool _installing = false;
   Future<void> showUpdateDialog(
@@ -358,101 +379,154 @@ class AppUpdateService {
     }
 
     final AppUpdateInfo latest = result.latest!;
+    final mandatory = _requiresUpdate(result);
+    AppUpdateInstallResult? lastAttempt;
     await showDialog<void>(
       context: context,
-      builder: (BuildContext dialogContext) => _ReleaseDialog(
-        title: const Text(AppStrings.updateDialogTitle),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              '${AppStrings.updateDialogCurrent}：${result.packageInfo.version}',
+      barrierDismissible: !mandatory,
+      builder: (dialogContext) => PopScope(
+        canPop: !mandatory,
+        child: StatefulBuilder(
+          builder: (prompt, setPromptState) => _ReleaseDialog(
+            title: Text(
+              mandatory ? '需要更新才能继续使用' : AppStrings.updateDialogTitle,
             ),
-            const SizedBox(height: 6),
-            Text('${AppStrings.updateDialogLatest}：${latest.version}'),
-            if (latest.publishedAt.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 6),
-              Text('${AppStrings.updateDialogPublished}：${latest.publishedAt}'),
-            ],
-            if (resolveSha256(latest) case final String sha?) ...[
-              const SizedBox(height: 12),
-              const Text(
-                AppStrings.updateDialogSha256,
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              SelectableText(
-                sha,
-                style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-              ),
-            ],
-            if (latest.changeLog.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 12),
-              const Text(
-                AppStrings.updateDialogChangelog,
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              Text(latest.changeLog),
-            ],
-            const SizedBox(height: 12),
-            const Text(
-              AppStrings.updateDialogNote,
-              style: TextStyle(fontSize: 12, color: Colors.grey),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '${AppStrings.updateDialogCurrent}：${result.packageInfo.version}',
+                ),
+                const SizedBox(height: 6),
+                Text('${AppStrings.updateDialogLatest}：${latest.version}'),
+                if (lastAttempt case final attempt?) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    attempt.message,
+                    style: TextStyle(
+                      color: attempt.success
+                          ? Theme.of(prompt).colorScheme.primary
+                          : Theme.of(prompt).colorScheme.error,
+                    ),
+                  ),
+                ],
+                if (latest.publishedAt.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    '${AppStrings.updateDialogPublished}：${latest.publishedAt}',
+                  ),
+                ],
+                if (resolveSha256(latest) case final String sha?) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    AppStrings.updateDialogSha256,
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    sha,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
+                if (latest.changeLog.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 12),
+                  const Text(
+                    AppStrings.updateDialogChangelog,
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(latest.changeLog),
+                ],
+                const SizedBox(height: 12),
+                Text(
+                  AppStrings.updateDialogNote,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(prompt).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
-          ],
+            actions: <Widget>[
+              if (mandatory)
+                TextButton(
+                  onPressed: () => SystemNavigator.pop(),
+                  child: const Text('退出应用'),
+                )
+              else
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text(AppStrings.updateDialogLater),
+                ),
+              FilledButton(
+                onPressed: () async {
+                  if (_installing) return;
+                  if (!mandatory) Navigator.pop(dialogContext);
+                  final attempt = await _runSecureUpdateFlow(
+                    mandatory ? prompt : context,
+                    latest,
+                    inlineResult: mandatory,
+                  );
+                  if (mandatory && prompt.mounted) {
+                    setPromptState(() => lastAttempt = attempt);
+                  }
+                },
+                child: Text(
+                  lastAttempt == null
+                      ? AppStrings.updateDialogDownload
+                      : '重新下载',
+                ),
+              ),
+            ],
+          ),
         ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text(AppStrings.updateDialogLater),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(dialogContext);
-              await _runSecureUpdateFlow(context, latest);
-            },
-            child: const Text(AppStrings.updateDialogDownload),
-          ),
-        ],
       ),
     );
   }
 
-  Future<void> _runSecureUpdateFlow(
+  Future<AppUpdateInstallResult?> _runSecureUpdateFlow(
     BuildContext context,
-    AppUpdateInfo updateInfo,
-  ) async {
-    if (!context.mounted) {
-      return;
-    }
-    if (_installing) return;
+    AppUpdateInfo updateInfo, {
+    required bool inlineResult,
+  }) async {
+    if (!context.mounted || _installing) return null;
     _installing = true;
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (BuildContext context) => const AlertDialog(
-        scrollable: true,
-        content: Row(
-          children: <Widget>[
-            CircularProgressIndicator(),
-            SizedBox(width: 20),
-            Expanded(child: Text(AppStrings.updateDownloadingAndVerifying)),
-          ],
+      builder: (BuildContext context) => PopScope(
+        canPop: !inlineResult,
+        child: const AlertDialog(
+          scrollable: true,
+          content: Row(
+            children: <Widget>[
+              CircularProgressIndicator(),
+              SizedBox(width: 20),
+              Expanded(child: Text(AppStrings.updateDownloadingAndVerifying)),
+            ],
+          ),
         ),
       ),
     );
-    late final AppUpdateInstallResult installResult;
+    AppUpdateInstallResult installResult;
     try {
       unawaited(navigator.push(route));
       installResult = await downloadAndInstall(updateInfo);
+    } catch (_) {
+      installResult = const AppUpdateInstallResult(
+        success: false,
+        message: AppStrings.updateDownloadFailed,
+      );
     } finally {
       if (navigator.mounted && route.isActive) navigator.removeRoute(route);
       _installing = false;
     }
-    if (!context.mounted) return;
+    if (!context.mounted || inlineResult) return installResult;
     AppFeedback.show(
       context,
       SnackBar(
@@ -460,6 +534,7 @@ class AppUpdateService {
         backgroundColor: installResult.success ? null : Colors.redAccent,
       ),
     );
+    return installResult;
   }
 
   @visibleForTesting

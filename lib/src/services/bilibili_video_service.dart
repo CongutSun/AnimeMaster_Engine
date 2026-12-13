@@ -1,3 +1,4 @@
+import 'resource_requests.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -115,6 +116,7 @@ class BilibiliWbiSigner {
 class BilibiliVideoService {
   BilibiliVideoService({
     Dio? dio,
+    this.requests,
     DateTime Function()? clock,
     Future<String> Function()? cookieProvider,
     BilibiliAuthService? auth,
@@ -135,6 +137,7 @@ class BilibiliVideoService {
            (auth ?? BilibiliAuthService.instance).cookieHeader;
 
   final Dio _dio;
+  final ResourceRequests? requests;
   final DateTime Function() _clock;
   final Future<String> Function() _cookieProvider;
   final BilibiliAuthService? _auth;
@@ -447,21 +450,29 @@ class BilibiliVideoService {
         cookie,
         _visitorCookie,
       ].where((part) => part.isNotEmpty).join('; ');
-      final Response<dynamic> response = await _dio.get<dynamic>(
-        'https://api.bilibili.com$path',
-        queryParameters: parameters,
-        options: Options(
-          followRedirects: false,
-          headers: <String, String>{
-            ..._headers,
-            if (combinedCookie.isNotEmpty) 'Cookie': combinedCookie,
-          },
-        ),
-      );
-      if (response.data is! Map) {
+      final url = 'https://api.bilibili.com$path';
+      final headers = <String, String>{
+        ..._headers,
+        if (combinedCookie.isNotEmpty) 'Cookie': combinedCookie,
+      };
+      final data = requests != null
+          ? jsonDecode(
+              await requests!.text(
+                url,
+                query: parameters,
+                headers: headers,
+                followRedirects: false,
+              ),
+            )
+          : (await _dio.get<dynamic>(
+              url,
+              queryParameters: parameters,
+              options: Options(followRedirects: false, headers: headers),
+            )).data;
+      if (data is! Map) {
         throw const BilibiliVideoException('B站返回了无法识别的数据，请稍后重试。');
       }
-      final Map<String, dynamic> body = _map(response.data);
+      final Map<String, dynamic> body = _map(data);
       if (body['code'] == -101 &&
           !path.startsWith('/x/web-interface/nav') &&
           cookie.isNotEmpty) {

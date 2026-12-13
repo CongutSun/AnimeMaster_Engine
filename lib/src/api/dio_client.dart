@@ -15,7 +15,7 @@ class ApiException implements Exception {
       'ApiException(code: $statusCode, path: $path, message: $message)';
 }
 
-typedef AuthTokenProvider = Future<String?> Function();
+typedef AuthTokenProvider = Future<String?> Function(String authorization);
 
 class DioClient {
   static final DioClient _instance = DioClient._internal();
@@ -44,26 +44,6 @@ class DioClient {
     'bgm.tv',
     'chii.in',
   };
-  static const Set<String> _proxyRetryHosts = <String>{
-    'share.dmhy.org',
-    'mikanani.me',
-    'mikanime.tv',
-  };
-
-  /// Shared Dio instance for proxy retries — avoids allocating a new one each time.
-  static Dio? _proxyDio;
-
-  static Dio get _proxyDioInstance {
-    _proxyDio ??= Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 15),
-        headers: const {'User-Agent': _userAgent},
-      ),
-    );
-    return _proxyDio!;
-  }
-
   late final Dio dio;
 
   DioClient._internal() {
@@ -88,7 +68,11 @@ class DioClient {
             if (authAttempt == 0) {
               error.requestOptions.extra['_authRetry'] = 1;
               try {
-                final String? freshToken = await _tokenRefresher?.call();
+                final authorization =
+                    error.requestOptions.headers['Authorization'];
+                final freshToken = authorization is String
+                    ? await _tokenRefresher?.call(authorization)
+                    : null;
                 if (freshToken != null && freshToken.isNotEmpty) {
                   final RequestOptions patched = error.requestOptions
                     ..headers['Authorization'] = 'Bearer $freshToken';
@@ -100,7 +84,7 @@ class DioClient {
               } catch (retryError) {
                 debugPrint(
                   '[DioClient] Auth token refresh/retry failed for '
-                  '${error.requestOptions.uri}: $retryError',
+                  '${error.requestOptions.uri.host}: ${retryError.runtimeType}',
                 );
               }
             }
@@ -110,7 +94,14 @@ class DioClient {
             final int attempt =
                 (error.requestOptions.extra['retryAttempt'] as int?) ?? 0;
             error.requestOptions.extra['retryAttempt'] = attempt + 1;
-            await Future<void>.delayed(_retryDelay(attempt));
+            final cancel = error.requestOptions.cancelToken;
+            await Future.any<void>([
+              Future<void>.delayed(_retryDelay(attempt)),
+              if (cancel != null) cancel.whenCancel.then<void>((_) {}),
+            ]);
+            if (cancel?.isCancelled == true) {
+              return handler.next(cancel!.cancelError!);
+            }
             try {
               final Response<dynamic> response = await dio.fetch<dynamic>(
                 error.requestOptions,
@@ -119,67 +110,21 @@ class DioClient {
             } catch (retryError) {
               debugPrint(
                 '[DioClient] Backoff retry failed for '
-                '${error.requestOptions.uri}: $retryError',
-              );
-            }
-          }
-
-          if (_shouldRetryViaProxy(error)) {
-            try {
-              final Uri originalUri = error.requestOptions.uri;
-              final String resourceProxyBase = const String.fromEnvironment(
-                'ANIMEMASTER_RESOURCE_PROXY_URL',
-                defaultValue: 'https://auth.congutsun.com',
-              ).trim().replaceAll(RegExp(r'/$'), '');
-              final String mode = originalUri.host == 'share.dmhy.org'
-                  ? 'torrent'
-                  : 'rss';
-              final String proxyUrl =
-                  '$resourceProxyBase/proxy/$mode?url=${Uri.encodeComponent(originalUri.toString())}';
-
-              final Response<dynamic> response = await _proxyDioInstance
-                  .request(
-                    proxyUrl,
-                    options: Options(
-                      method: error.requestOptions.method,
-                      responseType: error.requestOptions.responseType,
-                    ),
-                    data: error.requestOptions.data,
-                    queryParameters: error.requestOptions.queryParameters,
-                  );
-
-              debugPrint(
-                '[DioClient] Proxy retry success for ${originalUri.host}',
-              );
-              return handler.resolve(response);
-            } catch (retryError) {
-              debugPrint(
-                '[DioClient] Proxy retry failed for '
-                '${error.requestOptions.uri}: $retryError',
+                '${error.requestOptions.uri.host}: ${retryError.runtimeType}',
               );
             }
           }
 
           final ApiException apiException = ApiException(
             statusCode: error.response?.statusCode,
-            message: error.message ?? 'Unknown Network Error',
-            path: error.requestOptions.uri.toString(),
+            message: error.type.name,
+            path: error.requestOptions.uri.host,
           );
 
           return handler.next(error.copyWith(error: apiException));
         },
       ),
     );
-
-    if (kDebugMode) {
-      dio.interceptors.add(
-        LogInterceptor(
-          request: false,
-          requestHeader: false,
-          responseHeader: false,
-        ),
-      );
-    }
   }
 
   bool _shouldRefreshAuthToken(DioException error) {
@@ -191,26 +136,8 @@ class DioClient {
         BangumiGatewayConfig.isGatewayUri(error.requestOptions.uri);
   }
 
-  bool _shouldRetryViaProxy(DioException error) {
-    final bool isNetworkError =
-        error.type == DioExceptionType.connectionTimeout ||
-        error.type == DioExceptionType.receiveTimeout ||
-        error.type == DioExceptionType.sendTimeout ||
-        error.type == DioExceptionType.unknown;
-    final Uri uri = error.requestOptions.uri;
-
-    if (!isNetworkError || error.requestOptions.method.toUpperCase() != 'GET') {
-      return false;
-    }
-
-    if (uri.host == 'api.allorigins.win') {
-      return false;
-    }
-
-    return _proxyRetryHosts.contains(uri.host.toLowerCase());
-  }
-
   bool _shouldRetryWithBackoff(DioException error) {
+    if (error.requestOptions.cancelToken?.isCancelled == true) return false;
     final int attempt =
         (error.requestOptions.extra['retryAttempt'] as int?) ?? 0;
     if (attempt >= _maxBackoffRetries) {

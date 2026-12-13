@@ -50,11 +50,41 @@ Future<bool> _probe(_MediaAdapter adapter, {bool playlist = false}) =>
     );
 
 void main() {
+  for (final content in [
+    '<html>login.ts</html>',
+    '<badftypisom>login',
+    '{"error":"oops.ts"}',
+    '#EXTM3U',
+    '#EXTM3U\n#EXTINF:2,',
+    '#EXTM3U\nerror.ts',
+    '登录页面',
+  ]) {
+    test('拒绝网页或无效播放列表 $content', () async {
+      for (final playlist in [true, false]) {
+        expect(
+          await _probe(
+            _MediaAdapter(200, [Uint8List.fromList(utf8.encode(content))]),
+            playlist: playlist,
+          ),
+          isFalse,
+        );
+      }
+    });
+  }
+  test('允许 HLS 主列表', () async {
+    final bytes = Uint8List.fromList(
+      ascii.encode('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1234\nlevel.m3u8'),
+    );
+    expect(await _probe(_MediaAdapter(200, [bytes]), playlist: true), isTrue);
+  });
   for (final scenario in [(206, 2048), (200, 1024 * 1024), (200, null)]) {
     test(
       'bounds video reads for ${scenario.$1} with length ${scenario.$2}',
       () async {
-        final chunks = List.filled(100, Uint8List(1024));
+        final chunks = List.filled(
+          100,
+          Uint8List(1024)..setAll(4, ascii.encode('ftypisom')),
+        );
         final adapter = _MediaAdapter(scenario.$1, chunks, length: scenario.$2);
         expect(await _probe(adapter), isTrue);
         expect(adapter.request.headers['Range'], 'bytes=0-2047');
@@ -80,7 +110,7 @@ void main() {
   test('recognizes a playlist marker split across transport chunks', () async {
     final adapter = _MediaAdapter(200, [
       Uint8List.fromList(ascii.encode('#EXT')),
-      Uint8List.fromList(ascii.encode('M3U\n')),
+      Uint8List.fromList(ascii.encode('M3U\n#EXTINF:6.0,\npart.ts\n')),
     ]);
     expect(await _probe(adapter, playlist: true), isTrue);
   });

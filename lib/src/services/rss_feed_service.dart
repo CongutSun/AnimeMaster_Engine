@@ -264,16 +264,16 @@ class RssFeedService {
     );
   }
 
+  static final _titleSeparators = RegExp(r'[\s\p{P}\p{S}]+', unicode: true);
+
+  static String normalizeTitle(String title) =>
+      title.toLowerCase().replaceAll(_titleSeparators, '');
+
   static bool matchesTitle(String title, Iterable<String> names) {
-    String normalize(String s) => s.toLowerCase().replaceAll(
-      RegExp(r'[\s\p{P}\p{S}]+', unicode: true),
-      '',
-    );
-    final text = normalize(title);
-    return names.any((name) {
-      final n = normalize(name);
-      return n.length >= 2 && text.contains(n);
-    });
+    final text = normalizeTitle(title);
+    return names
+        .map(normalizeTitle)
+        .any((n) => n.length >= 2 && text.contains(n));
   }
 
   static DateTime? _rfcDate(String value) {

@@ -77,14 +77,14 @@ class CachedMediaPlayback {
     DownloadTaskInfo? partial;
     for (final task in candidates) {
       if (await task.hasCompleteFile()) return task;
-      if (!task.isCompleted && !task.isBilibili) partial ??= task;
+      if (!task.isCompleted && !task.isBilibili && !task.needsRepair) {
+        partial ??= task;
+      }
     }
     return partial;
   }
 
   static Future<CachedPlaybackSession> prepare(DownloadTaskInfo task) async {
-    await DownloadManager().prepareForPlayback(task.hash);
-
     if (task.isCompleted) {
       if (!await task.hasCompleteFile()) {
         throw StateError('缓存文件已丢失或不完整，请重新下载');
@@ -106,6 +106,8 @@ class CachedMediaPlayback {
     }
 
     if (task.isBilibili) throw StateError('请先完成这个分 P 的离线缓存');
+    if (task.needsRepair) throw StateError('缓存不完整，请先在下载中心修复');
+    await DownloadManager().prepareForPlayback(task.hash);
     if (task.targetSize > 0) {
       DownloadManager().prioritizePlaybackRange(
         task.hash,

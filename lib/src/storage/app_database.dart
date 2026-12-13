@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path_provider/path_provider.dart';
+import '../utils/playback_identity.dart';
 
 part 'app_database.g.dart';
 
@@ -97,7 +98,7 @@ class AppDatabase extends _$AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -116,8 +117,39 @@ class AppDatabase extends _$AppDatabase {
           downloadTaskRecords.audioSize,
         );
       }
+      if (from < 5) await _minimizePlaybackHistory();
     },
   );
+
+  Future<void> _minimizePlaybackHistory() async {
+    final table = playbackProgressRecords;
+    await transaction(() async {
+      final rows = await (select(
+        table,
+      )..orderBy([(t) => OrderingTerm.asc(t.updatedAtMs)])).get();
+      await batch((batch) {
+        for (final row in rows) {
+          final key = PlaybackIdentity.upgradeKey(row.mediaKey);
+          if (key != row.mediaKey) {
+            batch.deleteWhere(table, (t) => t.mediaKey.equals(row.mediaKey));
+          }
+          // Write the most recent position last when expired URLs converge.
+          batch.insert(
+            table,
+            row.copyWith(
+              mediaKey: key,
+              url: '',
+              localFilePath: PlaybackIdentity.localPath(row.localFilePath),
+              title: PlaybackIdentity.label(row.title),
+              subjectTitle: PlaybackIdentity.label(row.subjectTitle),
+              episodeLabel: PlaybackIdentity.label(row.episodeLabel),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+    });
+  }
 }
 
 LazyDatabase _openConnection() {

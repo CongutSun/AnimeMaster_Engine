@@ -39,7 +39,7 @@ class _SubjectPlaybackActionsState extends State<SubjectPlaybackActions> {
     return StreamBuilder<PlaybackProgressRecord?>(
       stream: widget.history,
       builder: (context, snapshot) {
-        final record = snapshot.data;
+        final record = widget.history == null ? null : snapshot.data;
         final progress = record == null
             ? null
             : PlaybackProgressStore.snapshotFromRecord(record);

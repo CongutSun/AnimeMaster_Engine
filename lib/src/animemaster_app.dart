@@ -32,9 +32,7 @@ class AnimeMasterApp extends StatelessWidget {
               // Register 401 auto-refresh callback once settings are loaded.
               if (settings.isLoaded) {
                 DioClient.setAuthTokenRefresher(
-                  () => settings
-                      .ensureBangumiAccessToken(forceRefresh: true)
-                      .then((bool ok) => ok ? settings.bgmToken : null),
+                  settings.refreshRejectedBangumiToken,
                 );
               }
 
@@ -94,7 +92,9 @@ class _StartupUpdateProbeState extends State<_StartupUpdateProbe> {
   @override
   void initState() {
     super.initState();
-    OnboardingPage.hasCompleted().then((bool completed) {
+    OnboardingPage.hasCompleted().catchError((Object _) => false).then((
+      bool completed,
+    ) {
       if (!mounted) return;
       setState(() {
         _showOnboarding = !completed;
@@ -166,7 +166,7 @@ class _StartupUpdateProbeState extends State<_StartupUpdateProbe> {
   @override
   Widget build(BuildContext context) {
     if (!_onboardingChecked) {
-      return const SizedBox.shrink();
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (_showOnboarding) {
       return OnboardingPage(

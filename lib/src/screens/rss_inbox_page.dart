@@ -6,7 +6,7 @@ import '../api/bangumi_api.dart';
 import '../models/anime.dart';
 import '../models/rss_resource.dart';
 import '../providers/settings_provider.dart';
-import '../services/rss_feed_service.dart';
+import '../services/rss_inbox_index.dart';
 import '../services/rss_inbox_store.dart';
 import '../utils/magnet_action_helper.dart';
 import '../utils/haptic_helper.dart';
@@ -26,11 +26,34 @@ class _RssInboxPageState extends State<RssInboxPage> {
   String? _watchError;
   bool _loading = true, _downloading = false;
   bool _refreshActive = false;
-  String _loadedAccount = '';
+  RssInboxIndex? _index;
+  String? _loadedAccount;
+  int _accountRevision = 0;
+
   @override
   void initState() {
     super.initState();
+    store.addListener(_invalidateIndex);
+  }
+
+  void _invalidateIndex() => _index = null;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final account = Provider.of<SettingsProvider>(context).bgmAcc;
+    if (account == _loadedAccount) return;
+    _loadedAccount = account;
+    _accountRevision++;
+    _watching = [];
+    _invalidateIndex();
     WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    store.removeListener(_invalidateIndex);
+    super.dispose();
   }
 
   Future<void> _refresh({bool force = false}) async {
@@ -38,86 +61,50 @@ class _RssInboxPageState extends State<RssInboxPage> {
     _refreshActive = true;
     final settings = context.read<SettingsProvider>();
     final account = settings.bgmAcc;
+    final revision = _accountRevision;
     setState(() {
       _loading = true;
       _watchError = null;
-      if (_loadedAccount != account) _watching = [];
-      _loadedAccount = account;
     });
     try {
       await store.refresh(settings.rssSources, force: force);
-      if (account.isNotEmpty) {
+      if (account.isNotEmpty && mounted && revision == _accountRevision) {
         await settings.ensureBangumiAccessToken();
+        if (!mounted ||
+            revision != _accountRevision ||
+            settings.bgmAcc != account) {
+          return;
+        }
         final items = await BangumiApi.instance.getUserCollectionList(
           account,
           token: settings.bgmToken,
         );
-        if (mounted && settings.bgmAcc == account) {
+        if (mounted &&
+            revision == _accountRevision &&
+            settings.bgmAcc == account) {
+          _invalidateIndex();
           _watching = items
               .map((e) => Anime.fromJson(Map<String, dynamic>.from(e as Map)))
               .toList();
         }
-      } else {
-        _watching = [];
       }
     } catch (_) {
       _watchError = '在看列表暂时无法读取，仍可浏览订阅资源。';
     } finally {
       _refreshActive = false;
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        if (revision != _accountRevision) {
+          await _refresh();
+        } else {
+          setState(() => _loading = false);
+        }
+      }
     }
   }
 
   Map<String, String> _rule(Anime anime) =>
       store.rules['${context.read<SettingsProvider>().bgmAcc}:${anime.id}'] ??
       {};
-  List<Anime> _matches(RssInboxEntry entry) {
-    if (_loadedAccount != context.read<SettingsProvider>().bgmAcc) return [];
-    if (entry.subjectId != null) {
-      return _watching.where((a) => a.id == entry.subjectId).toList();
-    }
-    return _watching.where((anime) {
-      final rule = _rule(anime);
-      if (rule['enabled'] == 'false') return false;
-      final title = entry.resource.title.toLowerCase();
-      final source = rule['source'] ?? '';
-      if (source.isNotEmpty && source != entry.sourceId) return false;
-      for (final field in ['include', 'quality']) {
-        final term = rule[field]?.trim().toLowerCase() ?? '';
-        if (term.isNotEmpty && !title.contains(term)) return false;
-      }
-      final exclude = rule['exclude']?.trim().toLowerCase() ?? '';
-      if (exclude.isNotEmpty && title.contains(exclude)) return false;
-      return RssFeedService.matchesTitle(title, [
-        anime.name,
-        anime.nameCn,
-        ...?(rule['aliases']?.split('\n')),
-      ]);
-    }).toList();
-  }
-
-  int? _episode(RssInboxEntry entry, List<Anime> matches) {
-    final number = RssInboxStore.episode(entry.resource.title);
-    if (number == null) return null;
-    return number +
-        (matches.length == 1
-            ? int.tryParse(_rule(matches.single)['offset'] ?? '') ?? 0
-            : 0);
-  }
-
-  String _category(RssInboxEntry entry) {
-    if (entry.state != 'new') return 'done';
-    final matches = _matches(entry), episode = _episode(entry, _matches(entry));
-    if (matches.isEmpty) return 'unmatched';
-    if (matches.length > 1 ||
-        episode == null ||
-        episode <= 0 ||
-        (matches.single.eps > 0 && episode > matches.single.eps)) {
-      return 'review';
-    }
-    if (episode <= matches.single.epStatus) return 'done';
-    return 'new';
-  }
 
   Future<void> _save(Future<void> Function() operation) async {
     try {
@@ -133,7 +120,9 @@ class _RssInboxPageState extends State<RssInboxPage> {
   }
 
   Future<void> _choose({RssInboxEntry? entry}) async {
-    if (_watching.isEmpty) {
+    final revision = _accountRevision;
+    final choices = _watching;
+    if (choices.isEmpty) {
       AppFeedback.show(
         context,
         const SnackBar(content: Text('请先登录 Bangumi 并将番剧加入“在看”。')),
@@ -155,11 +144,11 @@ class _RssInboxPageState extends State<RssInboxPage> {
             ),
             Expanded(
               child: ListView.builder(
-                itemCount: _watching.length,
+                itemCount: choices.length,
                 itemBuilder: (_, index) => ListTile(
-                  title: Text(_watching[index].displayName),
-                  subtitle: Text('已看 ${_watching[index].epStatus} 集'),
-                  onTap: () => Navigator.pop(ctx, _watching[index]),
+                  title: Text(choices[index].displayName),
+                  subtitle: Text('已看 ${choices[index].epStatus} 集'),
+                  onTap: () => Navigator.pop(ctx, choices[index]),
                 ),
               ),
             ),
@@ -167,7 +156,7 @@ class _RssInboxPageState extends State<RssInboxPage> {
         ),
       ),
     );
-    if (!mounted || selected == null) return;
+    if (!mounted || selected == null || revision != _accountRevision) return;
     if (entry != null) {
       await _save(() => store.mark(entry, entry.state, subjectId: selected.id));
       return;
@@ -182,24 +171,26 @@ class _RssInboxPageState extends State<RssInboxPage> {
         sources: settings.rssSources.where(isSubscriptionSource).toList(),
       ),
     );
-    if (rule != null && mounted) {
+    if (rule != null && mounted && revision == _accountRevision) {
       await _save(() => store.saveRule(account, selected.id, rule));
     }
   }
 
-  Future<void> _download(RssInboxEntry entry) async {
+  Future<void> _download(RssInboxItem item) async {
+    final entry = item.entry;
+    final revision = _accountRevision;
     if (_downloading) return;
     setState(() => _downloading = true);
     try {
-      final matches = _matches(entry);
+      final matches = item.matches;
       final anime = matches.length == 1 ? matches.single : null;
-      final episode = _episode(entry, matches);
+      final episode = item.episode;
       final confirmed = await showDialog<int>(
         context: context,
         builder: (_) =>
             _RssDownloadDialog(entry: entry, anime: anime, episode: episode),
       );
-      if (!mounted || confirmed == null) return;
+      if (!mounted || confirmed == null || revision != _accountRevision) return;
       var added = false;
       await MagnetActionHelper.process(
         context,
@@ -256,23 +247,12 @@ class _RssInboxPageState extends State<RssInboxPage> {
             .where((s) => isSubscriptionSource(s) && s['enabled'] != 'false')
             .toList();
         final ids = sources.map(rssSourceId).toSet();
-        final visible =
-            store.entries
-                .where(
-                  (entry) =>
-                      ids.contains(entry.sourceId) &&
-                      (_filter == 'all' || _category(entry) == _filter) &&
-                      (_query.isEmpty ||
-                          entry.resource.title.toLowerCase().contains(
-                            _query.toLowerCase(),
-                          )),
-                )
-                .toList()
-              ..sort(
-                (a, b) => (b.resource.publishedAt ?? b.discoveredAt).compareTo(
-                  a.resource.publishedAt ?? a.discoveredAt,
-                ),
-              );
+        final index = _index ??= RssInboxIndex(
+          account: _loadedAccount ?? '',
+          watching: _watching,
+          store: store,
+        );
+        final visible = index.filter(ids, _filter, _query);
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
@@ -395,10 +375,11 @@ class _RssInboxPageState extends State<RssInboxPage> {
                             ],
                           );
                         }
-                        final entry = visible[index - 1],
-                            matches = _matches(visible[index - 1]);
-                        final episode = _episode(entry, matches);
-                        final category = _category(entry);
+                        final item = visible[index - 1];
+                        final entry = item.entry;
+                        final matches = item.matches;
+                        final episode = item.episode;
+                        final category = item.category;
                         final subtitle = matches.isEmpty
                             ? '尚未关联作品'
                             : matches.map((a) => a.displayName).join(' / ');
@@ -457,7 +438,7 @@ class _RssInboxPageState extends State<RssInboxPage> {
                                                   .isEmpty ||
                                               entry.state == 'downloaded'
                                           ? null
-                                          : () => _download(entry),
+                                          : () => _download(item),
                                       icon: const Icon(Icons.download_outlined),
                                       label: Text(
                                         entry.resource.downloadUrl.isEmpty

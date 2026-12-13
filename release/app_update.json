@@ -1,26 +1,29 @@
 {
-  "version": "2.5.4",
-  "build": 4058,
-  "apkUrl": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.4/app-release.apk",
+  "version": "2.5.5",
+  "build": 4059,
+  "apkUrl": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.5/app-release.apk",
   "notes": [
-    "修复部分 B站视频无法缓存的问题，支持更多下载节点和分段响应。",
-    "下载中断时自动尝试备用线路，媒体地址失效后重新获取。",
-    "下载中心支持暂停和继续 B站缓存。可续传的进度在重启后保留，音频下载失败时可复用已缓存的视频。",
-    "下载中心显示当前缓存的是视频还是音频，并提示失败原因和已保留的进度。",
-    "资源搜索打开或切换网站资源、B站视频时只预填关键词，点击搜索或使用键盘提交后再搜索。切换时保留输入和结果，点选别名仍可直接搜索。"
+    "修复退出或切换 Bangumi 账号后旧登录状态可能恢复的问题。收藏页更新观看进度时保留已加载的条目和滚动位置。",
+    "下载中心新增「待修复」分组，支持重新校验和补回缺失的种子。合集内已完整缓存的剧集仍可离线观看。",
+    "边下边播只读取已校验的分片，拖动进度条时停止等待旧位置，并提示何时需要换源或继续下载。",
+    "在线选源过滤错误网页和无效播放列表，起播失败时自动尝试其他可用片源。切集或关闭搜索时停止旧请求，限制网页和种子的读取大小。",
+    "资源代理默认关闭，开启后优先直连。首次 BT 下载可选择完成后是否继续分享，播放和下载期间暂停做种，Android 支持仅在非计费网络做种。",
+    "私有种子不再参与公共寻址。选择「始终从头播放」后停止保存新进度，已有进度保留。观看记录不再保存临时播放链接。",
+    "优化启动时的下载任务恢复和 RSS 订阅筛选，异常记录可单独处理。修复首次引导在小屏、横屏和大字号下的溢出，提升空白页提示文字的可读性。",
+    "完善应用内更新提示，下载或校验失败后可重试。"
   ],
-  "publishedAt": "2026-12-06T17:53:55+08:00",
+  "publishedAt": "2026-12-13T09:40:37+08:00",
   "forceUpdate": false,
   "apkUrls": {
-    "android-arm64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.4/app-arm64-v8a-release.apk",
-    "android-arm": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.4/app-armeabi-v7a-release.apk",
-    "android-x64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.4/app-x86_64-release.apk",
-    "universal": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.4/app-release.apk"
+    "android-arm64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.5/app-arm64-v8a-release.apk",
+    "android-arm": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.5/app-armeabi-v7a-release.apk",
+    "android-x64": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.5/app-x86_64-release.apk",
+    "universal": "https://github.com/CongutSun/AnimeMaster_Engine/releases/download/v2.5.5/app-release.apk"
   },
   "sha256": {
-    "android-arm64": "e60d23c72755718a3b688fffcf9582e4098697a4ae05f37404b28009e6dc2e46",
-    "android-arm": "f9f7f44adbfa21b4692c73bf9641a998b05da4dbb769b109141d0d9bfcfd28bc",
-    "android-x64": "230a3d0a488aebef890daa8d3f8ce67c58fcf645fdb94ac856908671a9b28c47",
-    "universal": "4030664638461ca56bd27861dda460fae1402b5b1b4097e22fc2238f0ea257c4"
+    "android-arm64": "63d351936eb5bc87ae58555cf2de2d867ce3a89fa9d2b95eee59acdb7de4b46c",
+    "android-arm": "cbdb644cfd9cad99423a8bfce849941fd8e99351d0241b99e87b9ce737187655",
+    "android-x64": "1dc0c30a26ec9483fa2325b5bfd1ff6de901ab784f575d3ad52332943f777259",
+    "universal": "be98296e35a9913b232db8af1b6049675937f1cd5c8f06cf009fcc73bbc26fe2"
   }
 }

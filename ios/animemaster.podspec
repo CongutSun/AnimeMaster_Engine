@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'animemaster'
-  s.version          = '2.5.4'
+  s.version          = '2.5.5'
   s.summary          = 'Native parser and local media scanner for AnimeMaster.'
   s.description      = <<-DESC
 AnimeMaster native helpers for magnet parsing and local media discovery.

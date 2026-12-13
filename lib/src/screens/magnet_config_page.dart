@@ -488,7 +488,9 @@ class _MagnetConfigPageState extends State<MagnetConfigPage> {
                   _failedSources.length == selectedSources.length
                       ? '搜索来源暂不可用，请稍后重试。'
                       : '没有找到符合条件的资源。试试别名或减少筛选条件。',
-                  style: const TextStyle(color: Colors.grey),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),

@@ -8,6 +8,7 @@ import 'package:animemaster/src/models/online_episode_source.dart';
 import 'package:animemaster/src/models/playable_media.dart';
 import 'package:animemaster/src/repositories/download_task_repository.dart';
 import 'package:animemaster/src/services/cache_episode_index.dart';
+import 'package:animemaster/src/services/torrent_policy.dart';
 import 'package:animemaster/src/storage/app_database.dart';
 import 'package:animemaster/src/utils/cached_media_playback.dart';
 import 'package:animemaster/src/utils/playback_progress_store.dart';
@@ -108,6 +109,55 @@ void main() {
       previousPath: files.first.path,
     ).single;
     expect(second.targetPath, files[1].path);
+  });
+  test('本地已有私有元数据时，磁链不查询公共缓存或备用入口', () async {
+    final dir = await Directory.systemTemp.createTemp('private-metadata-');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = Uint8List.fromList(
+      ascii.encode(
+        'd4:infod6:lengthi1e4:name8:test.mp412:piece lengthi16384e6:pieces20:abcdefghijklmnopqrst7:privatei1eee',
+      ),
+    );
+    final hash = (await Torrent.parseFromBytes(bytes)).infoHash.toUpperCase();
+    await File('${dir.path}/meta.torrent').writeAsBytes(bytes);
+    final stages = <String>[];
+    final adapter = _TorrentEndpoints(bytes);
+    final resolver = TorrentMediaResolver(
+      client: Dio()..httpClientAdapter = adapter,
+      directoryFor: (_) async => dir,
+    );
+    await expectLater(
+      resolver.prepareTask(
+        hash,
+        alternatives: ['https://files.test/old'],
+        onStage: stages.add,
+      ),
+      throwsA(isA<PrivateTorrentException>()),
+    );
+    expect(adapter.paths, isEmpty);
+    expect(stages.where((s) => s.contains('公共')), isEmpty);
+  });
+
+  test('发现私有种子后立即停止，不尝试备用站点或公共磁链', () async {
+    final bytes = Uint8List.fromList(
+      ascii.encode(
+        'd4:infod6:lengthi1e4:name8:test.mp412:piece lengthi16384e6:pieces20:abcdefghijklmnopqrst7:privatei1eee',
+      ),
+    );
+    final adapter = _TorrentEndpoints(bytes);
+    final resolver = TorrentMediaResolver(
+      client: Dio()..httpClientAdapter = adapter,
+      directoryFor: (_) async => fail('不可新建私有任务目录'),
+    );
+    await expectLater(
+      resolver.prepareTask(
+        'https://files.test/private',
+        alternatives: ['https://files.test/old'],
+        fallbackSource: 'A' * 40,
+      ),
+      throwsA(isA<PrivateTorrentException>()),
+    );
+    expect(adapter.paths, ['/private']);
   });
   test('首个入口返回其他种子时，核验备用入口并自动选中指定集', () async {
     final names = ['EP01.mkv', 'EP02.mkv'];

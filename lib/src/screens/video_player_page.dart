@@ -1,4 +1,5 @@
 import '../widgets/app_feedback.dart';
+import '../widgets/torrent_disclosure.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -161,12 +162,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   IconData _gestureIndicatorIcon = Icons.touch_app_rounded;
   double? _gestureIndicatorProgress;
   int _durationProbeSerial = 0;
+  final _autoplay = OnlineAutoplay();
   bool _isBilibiliSwitching = false;
   String _playbackError = '';
 
   @override
   void initState() {
     super.initState();
+    unawaited(DownloadManager().setPlaybackActive(this, true));
     WidgetsBinding.instance.addObserver(this);
     _isFullscreenLocked = widget.preferLandscapeOnOpen;
     _enterPlayerMode();
@@ -210,6 +213,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         if (!mounted || _isOpeningMedia) {
           return;
         }
+        if (value > Duration.zero) _autoplay.stop();
         if (_shouldHoldRestoredPosition(value)) {
           return;
         }
@@ -305,6 +309,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     _subscriptions.add(
       _player.stream.error.listen((String error) {
         final media = _activeMedia;
+        if (CachedMediaPlayback.isFileOpenError(error) &&
+            _retryOnline(media?.url)) {
+          return;
+        }
+        if (mounted &&
+            (widget.streamServer != null || _isMagnet) &&
+            CachedMediaPlayback.isFileOpenError(error)) {
+          setState(() {
+            _playbackError = '分片尚未就绪，请换源或返回继续下载。';
+            _isOpeningMedia = false;
+            _showControls = true;
+          });
+          return;
+        }
         if (mounted &&
             media?.isLocal == true &&
             media?.onlineQuery != null &&
@@ -323,17 +341,28 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
     if (_isMagnet) {
       _coordinator.addListener(_onStateChanged);
-      _coordinator.loadEpisode(
-        widget.media.url,
-        preferredTitle: widget.media.title,
-        subjectTitle: widget.media.subjectTitle,
-        episodeLabel: widget.media.episodeLabel,
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final approved = await TorrentDisclosure.confirm(context);
+        if (!mounted) return;
+        if (!approved) {
+          await Navigator.of(context).maybePop();
+          return;
+        }
+        await _coordinator.loadEpisode(
+          widget.media.url,
+          preferredTitle: widget.media.title,
+          subjectTitle: widget.media.subjectTitle,
+          episodeLabel: widget.media.episodeLabel,
+        );
+      });
     } else if (_ownsPlayer) {
       _openMedia(widget.media, startPosition: widget.initialPosition);
     } else {
       _activeMedia = widget.media;
-      _resumePromptProgress = widget.initialResumeProgress;
+      _resumePromptProgress = context.read<SettingsProvider>().remembersPlayback
+          ? widget.initialResumeProgress
+          : null;
       if (_resumePromptProgress != null) {
         _showControls = true;
       }
@@ -482,6 +511,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       });
     }
     _cancelAutoNextCountdown();
+    if (_ownsPlayer &&
+        widget.streamServer != null &&
+        media.url != widget.media.url) {
+      unawaited(widget.streamServer!.stop());
+    }
     _activeMedia = media;
     _syncPictureInPicturePlaybackState();
     widget.onMediaChanged?.call(media);
@@ -494,6 +528,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       );
     } catch (_) {
       if (mounted && probeSerial == _durationProbeSerial) {
+        if (_retryOnline(media.url)) return;
         if (media.isLocal && media.onlineQuery != null) {
           _searchAfterLocalFailure(media.onlineQuery!);
           return;
@@ -726,7 +761,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       );
     }
     _onlineQuery = query;
-    bool hasOpenedFirstSource = false;
+    if (autoPlayFirst) {
+      _autoplay.start();
+    } else {
+      _autoplay.stop();
+    }
     if (mounted) {
       setState(() {
         _setOnlineSourceSearching(true);
@@ -745,19 +784,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             setState(() {
               _setOnlineSources(results, notifyState: false);
             });
-            final playable = results
-                .where((source) => source.canAutoPlay)
-                .toList();
-            if (autoPlayFirst && !hasOpenedFirstSource && playable.isNotEmpty) {
-              hasOpenedFirstSource = true;
-              unawaited(
-                _openOnlineSourceInPlayer(
-                  _selectBestOnlineSource(playable),
-                  query,
-                  preserveProgress: false,
-                ),
-              );
-            }
+            _tryNextSource(query);
           },
           onError: (Object error) {
             if (!mounted) {
@@ -785,7 +812,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             setState(() {
               _setOnlineSourceSearching(false);
             });
-            if (autoPlayFirst && !hasOpenedFirstSource) {
+            if (_autoplay.waiting && !_autoplay.attempted) {
               setState(() => _showControls = true);
               AppFeedback.show(
                 context,
@@ -803,21 +830,27 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         );
   }
 
-  OnlineEpisodeSourceResult _selectBestOnlineSource(
-    List<OnlineEpisodeSourceResult> results,
-  ) {
-    final List<OnlineEpisodeSourceResult> sorted = results.toList()
-      ..sort((OnlineEpisodeSourceResult a, OnlineEpisodeSourceResult b) {
-        if (a.verified != b.verified) {
-          return b.verified ? 1 : -1;
-        }
-        final int byScore = b.score.compareTo(a.score);
-        if (byScore != 0) {
-          return byScore;
-        }
-        return a.title.length.compareTo(b.title.length);
-      });
-    return sorted.first;
+  void _tryNextSource(OnlineEpisodeQuery query) {
+    if (!identical(_onlineQuery, query)) return;
+    final candidate = _autoplay.take(_onlineSources);
+    if (candidate != null) {
+      unawaited(
+        _openOnlineSourceInPlayer(candidate, query, preserveProgress: false),
+      );
+    }
+  }
+
+  bool _retryOnline(String? url) {
+    final query = _onlineQuery;
+    if (!mounted || query == null || !_autoplay.failed(url)) return false;
+    ++_durationProbeSerial;
+    setState(() {
+      _isOpeningMedia = false;
+      _playbackError = '播放失败，请选择其他片源。';
+      _showControls = true;
+    });
+    _tryNextSource(query);
+    return true;
   }
 
   PlayableMedia _buildMediaFromOnlineSource(
@@ -845,6 +878,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     OnlineEpisodeQuery query, {
     bool preserveProgress = true,
   }) async {
+    if (preserveProgress) _autoplay.stop();
     if (source.bilibiliBvid != null) {
       final bool wasPlaying = _player.state.playing;
       await _player.pause();
@@ -872,6 +906,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   Future<void> _switchOnlineEpisode(OnlineEpisodeQuery query) async {
     _cancelControlsAutoHide();
+    _autoplay.stop();
     final serial = ++_durationProbeSerial;
     await _onlineSourceSubscription?.cancel();
     if (!mounted || serial != _durationProbeSerial) return;
@@ -2486,7 +2521,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       return;
     }
     if (!mounted) {
-      session.streamServer?.stop();
+      await session.streamServer?.stop();
       return;
     }
     await Navigator.of(context).pushReplacement<void, void>(
@@ -2636,6 +2671,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   @override
   void dispose() {
+    unawaited(DownloadManager().setPlaybackActive(this, false));
     // ── best-effort progress save before teardown ──
     try {
       unawaited(_savePlaybackProgress(force: true));
@@ -2713,7 +2749,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     // ── stop media before disposing native resources ──
     if (_ownsPlayer) {
       try {
-        widget.streamServer?.stop();
+        unawaited(widget.streamServer?.stop());
       } catch (error) {
         debugPrint(
           '[VideoPlayerPage] Error stopping stream server on dispose: $error',
@@ -2845,6 +2881,25 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           if (showPlayer && _gestureIndicatorText.isNotEmpty)
             Positioned.fill(
               child: IgnorePointer(child: _buildGestureIndicator()),
+            ),
+          if (showPlayer && (widget.streamServer != null || _isMagnet))
+            Positioned.fill(
+              child: IgnorePointer(
+                child: StreamBuilder<bool>(
+                  stream: (widget.streamServer ?? _coordinator.streamServer)
+                      ?.waiting,
+                  builder: (context, snapshot) => snapshot.data == true
+                      ? const Center(
+                          child: Card(
+                            child: Padding(
+                              padding: EdgeInsets.all(12),
+                              child: Text('正在等待分片校验，可换源或返回继续下载。'),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
             ),
           if (showPlayer && _playbackError.isNotEmpty)
             Center(

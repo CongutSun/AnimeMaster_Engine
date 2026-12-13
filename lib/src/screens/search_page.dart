@@ -85,10 +85,15 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     if (!state.hasMore && state.results.isNotEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(16.0),
+      return Padding(
+        padding: const EdgeInsets.all(16.0),
         child: Center(
-          child: Text('没有更多搜索结果了', style: TextStyle(color: Colors.grey)),
+          child: Text(
+            '没有更多搜索结果了',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
         ),
       );
     }
@@ -169,7 +174,9 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(height: 16),
                     Text(
                       state.errorMessage!,
-                      style: const TextStyle(color: Colors.grey),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     ElevatedButton(
@@ -189,7 +196,10 @@ class _SearchPageState extends State<SearchPage> {
                     ? '未找到相关番剧\n请尝试更换搜索词'
                     : '未找到相关书籍\n请尝试更换搜索词',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 16, color: Colors.grey),
+                style: TextStyle(
+                  fontSize: 16,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             );
           }

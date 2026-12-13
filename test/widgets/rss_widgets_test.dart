@@ -34,6 +34,22 @@ class _Feed extends RssFeedService {
       );
 }
 
+class _LargeFeed extends RssFeedService {
+  @override
+  Future<RssFeedSnapshot> fetch(String url, {bool force = false}) async =>
+      RssFeedSnapshot(
+        title: '测试订阅',
+        items: List.generate(
+          1000,
+          (i) => RssResource(
+            id: 'e$i',
+            title: '[Team${i.toString().padLeft(3, '0')}] 测试番剧 - 06 [1080p]',
+          ),
+        ),
+        fetchedAt: DateTime.now(),
+      );
+}
+
 class _WatchingPages implements HttpClientAdapter {
   bool failNextPage = false;
   final offsets = <int>[];
@@ -244,6 +260,57 @@ void main() {
       },
     );
   }
+  testWidgets('千条订阅在分类内连续输入、修改规则和切换账号时列表同步更新', (tester) async {
+    final dio = DioClient().dio;
+    final previous = dio.httpClientAdapter;
+    final adapter = _WatchingPages();
+    dio.httpClientAdapter = adapter;
+    addTearDown(() => dio.httpClientAdapter = previous);
+    final settings = SettingsProvider();
+    await settings.initialize();
+    await settings.updateAccount('reader', 'test-token');
+    await settings.addRssSource('我的订阅', 'https://feed.example/rss');
+    final store = RssInboxStore(service: _LargeFeed());
+    await tester.pumpWidget(
+      ChangeNotifierProvider<SettingsProvider>.value(
+        value: settings,
+        child: MaterialApp(home: RssInboxPage(store: store)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('追番更新'));
+    await tester.pumpAndSettle();
+    final times = <int>[];
+    for (final (input, count) in [
+      ('t', 1000),
+      ('te', 1000),
+      ('tea', 1000),
+      ('team', 1000),
+      ('team2', 100),
+      ('team23', 10),
+      ('team234', 1),
+    ]) {
+      final watch = Stopwatch()..start();
+      await tester.enterText(find.byType(TextField), input);
+      await tester.pump();
+      times.add(watch.elapsedMilliseconds);
+      expect(find.text('$count 条资源 · 1 个订阅源'), findsOneWidget);
+    }
+    debugPrint('1000 条订阅 × 101 部在看，筛选内输入到列表更新 $times ms');
+    expect(adapter.offsets, [0, 100]);
+    await store.saveRule('reader', 101, {'offset': '-1'});
+    await tester.pumpAndSettle();
+    expect(find.text('0 条资源 · 1 个订阅源'), findsOneWidget);
+    await settings.updateAccount('other', 'new-token');
+    await tester.pumpAndSettle();
+    expect(find.text('测试番剧 · 第 6 集'), findsOneWidget);
+    expect(adapter.offsets, [0, 100, 0, 100]);
+    await settings.updateAccount('', '');
+    await tester.pumpAndSettle();
+    expect(find.text('0 条资源 · 1 个订阅源'), findsOneWidget);
+  });
   for (final rss in [true, false]) {
     testWidgets(
       rss
